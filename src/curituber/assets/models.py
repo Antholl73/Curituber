@@ -90,7 +90,7 @@ def get_models_dir(models_dir: Path | None = None) -> Path:
     env_dir = os.environ.get("CURITUBER_MODELS_DIR")
     if env_dir:
         return Path(env_dir)
-    return Path(__file__).resolve().parents[2] / "models"
+    return Path(__file__).resolve().parents[3] / "models"
 
 
 def download_file(url: str, dest: Path, chunk_size: int = 1024 * 256) -> Path:

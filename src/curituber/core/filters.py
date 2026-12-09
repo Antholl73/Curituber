@@ -12,7 +12,7 @@ def _smoothing_factor(dt: float, cutoff: float) -> float:
 
 
 class OneEuroFilter:
-    """Filtro One Euro escalar (Casiez et al., 2012) con cero asignaciones en el bucle."""
+    """Filtro One Euro escalar (Casiez et al., 2012)."""
 
     def __init__(
         self,
@@ -58,7 +58,7 @@ class OneEuroFilter:
 
 
 class VectorOneEuroFilter:
-    """Filtro One Euro vectorizado en NumPy para arrays de landmarks (N, D) o vectores 1D."""
+    """Filtro One Euro vectorizado en NumPy con reutilización de buffers internos."""
 
     def __init__(
         self,
@@ -107,26 +107,21 @@ class VectorOneEuroFilter:
         inv_dt = 1.0 / dt
         a_d = _smoothing_factor(dt, self.d_cutoff)
 
-        # dx = (x - x_prev) / dt
         np.subtract(arr, self._x_prev, out=self._scratch)
         self._scratch *= inv_dt
 
-        # dx_hat = a_d * dx + (1 - a_d) * dx_prev
         self._dx_prev *= 1.0 - a_d
         self._scratch *= a_d
         self._dx_prev += self._scratch
 
-        # cutoff = min_cutoff + beta * |dx_hat|
         np.abs(self._dx_prev, out=self._cutoff)
         self._cutoff *= self.beta
         self._cutoff += self.min_cutoff
 
-        # r = 2 * pi * cutoff * dt ; alpha = r / (r + 1)
         self._cutoff *= 2.0 * math.pi * dt
         np.add(self._cutoff, 1.0, out=self._alpha)
         np.divide(self._cutoff, self._alpha, out=self._alpha)
 
-        # x_hat = alpha * x + (1 - alpha) * x_prev
         np.subtract(arr, self._x_prev, out=self._scratch)
         self._scratch *= self._alpha
         self._x_prev += self._scratch

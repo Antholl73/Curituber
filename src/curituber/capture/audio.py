@@ -7,6 +7,8 @@ import threading
 import numpy as np
 import sounddevice as sd
 
+from curituber.core.types import MicState
+
 
 @dataclass(frozen=True)
 class MicConfig:
@@ -19,13 +21,10 @@ class MicConfig:
     release: float = 0.25
 
 
-@dataclass(frozen=True)
-class MicState:
-    """Lectura instantánea del lip-sync por micrófono."""
-
-    active: bool
-    rms: float
-    mouth_open: float
+def _log_compress(value: float, scale: float = 0.065) -> float:
+    if value <= 0.0:
+        return 0.0
+    return float(np.log1p(value / scale) / np.log1p(1.0 / scale * 0.25))
 
 
 def compute_speech_openness(
@@ -42,26 +41,17 @@ def compute_speech_openness(
     if rms <= gate:
         return rms, 0.0, False
 
-    # Tasa de cruces por cero: vocales tienen ZCR bajo/medio, sibilantes ("s", "f") alto.
     zcr = float(np.mean((samples[:-1] * samples[1:]) < 0.0))
     vowel_factor = float(np.clip(1.15 - zcr * 1.6, 0.45, 1.0))
 
-    # Mapeo logarítmico suave para responder tanto a voz suave como fuerte.
     signal = max(0.0, (rms - gate) * gain)
-    norm = math_log_comp(signal, scale=0.065)
+    norm = _log_compress(signal, scale=0.065)
     openness = float(np.clip(norm * vowel_factor, 0.0, 1.0))
     return rms, openness, openness > 0.03
 
 
-def math_log_comp(value: float, scale: float = 0.065) -> float:
-    """Compresión suave en [0, 1] tipo log1p sin saltos bruscos."""
-    if value <= 0.0:
-        return 0.0
-    return float(np.log1p(value / scale) / np.log1p(1.0 / scale * 0.25))
-
-
 class MicLipSync:
-    """Flujo de entrada de micrófono en segundo plano con cero asignaciones relevantes."""
+    """Flujo de entrada de micrófono en segundo plano."""
 
     def __init__(self, config: MicConfig | None = None) -> None:
         self.config = config or MicConfig()
@@ -86,7 +76,6 @@ class MicLipSync:
             mono, self._noise_floor, gain=self.config.gain
         )
 
-        # Adapta lentamente el piso de ruido cuando no hay voz clara.
         if target_open <= 0.02:
             self._noise_floor = 0.98 * self._noise_floor + 0.02 * max(0.002, rms)
 
@@ -101,7 +90,7 @@ class MicLipSync:
         try:
             dev_info = sd.query_devices(self.config.device, kind="input")
             samplerate = int(dev_info.get("default_samplerate", 48000) or 48000)
-            blocksize = max(256, int(samplerate * 0.02))  # ~20 ms por bloque
+            blocksize = max(256, int(samplerate * 0.02))
             stream = sd.InputStream(
                 device=self.config.device,
                 channels=1,

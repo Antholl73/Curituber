@@ -1,0 +1,71 @@
+"""Ventana GLFW con contexto ModernGL reutilizable para diagnóstico y avatar 3D."""
+
+from __future__ import annotations
+
+import glfw
+import moderngl
+
+
+class GlfwWindow:
+    """Administra una ventana GLFW Wayland/X11 y su contexto ModernGL."""
+
+    def __init__(
+        self,
+        width: int,
+        height: int,
+        title: str = "Curituber",
+        transparent: bool = False,
+        vsync: bool = False,
+    ) -> None:
+        if not glfw.init():
+            raise RuntimeError("No se pudo inicializar GLFW (¿sesión gráfica activa?)")
+
+        glfw.window_hint(glfw.CONTEXT_VERSION_MAJOR, 3)
+        glfw.window_hint(glfw.CONTEXT_VERSION_MINOR, 3)
+        glfw.window_hint(glfw.OPENGL_PROFILE, glfw.OPENGL_CORE_PROFILE)
+        if transparent:
+            glfw.window_hint(glfw.TRANSPARENT_FRAMEBUFFER, glfw.TRUE)
+
+        window = glfw.create_window(width, height, title, None, None)
+        if not window:
+            glfw.terminate()
+            raise RuntimeError("No se pudo crear la ventana GLFW")
+
+        glfw.make_context_current(window)
+        glfw.swap_interval(1 if vsync else 0)
+
+        self._window = window
+        self.ctx: moderngl.Context = moderngl.create_context()
+
+    def should_close(self) -> bool:
+        if glfw.window_should_close(self._window):
+            return True
+        return (
+            glfw.get_key(self._window, glfw.KEY_ESCAPE) == glfw.PRESS
+            or glfw.get_key(self._window, glfw.KEY_Q) == glfw.PRESS
+        )
+
+    def calibrate_pressed(self) -> bool:
+        return glfw.get_key(self._window, glfw.KEY_C) == glfw.PRESS
+
+    def begin_frame(self, clear_rgba: tuple[float, float, float, float] = (0.05, 0.05, 0.07, 1.0)) -> tuple[int, int]:
+        fb_w, fb_h = glfw.get_framebuffer_size(self._window)
+        w, h = max(1, fb_w), max(1, fb_h)
+        self.ctx.viewport = (0, 0, w, h)
+        self.ctx.clear(*clear_rgba)
+        return w, h
+
+    def end_frame(self) -> None:
+        glfw.swap_buffers(self._window)
+        glfw.poll_events()
+
+    def close(self) -> None:
+        self.ctx.release()
+        glfw.destroy_window(self._window)
+        glfw.terminate()
+
+    def __enter__(self) -> GlfwWindow:
+        return self
+
+    def __exit__(self, *_: object) -> None:
+        self.close()

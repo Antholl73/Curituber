@@ -1,37 +1,23 @@
-"""Máquina de estados de postura (cuerpo completo vs. torso/sentado) y métricas de cadera."""
+"""Máquina de estados de postura (cuerpo completo vs. solo torso) y métricas de cadera."""
 
 from __future__ import annotations
 
 from dataclasses import dataclass
-from enum import Enum
 import math
 import numpy as np
 
-
-# Índices clave de MediaPipe Pose (33 landmarks)
-LEFT_SHOULDER = 11
-RIGHT_SHOULDER = 12
-LEFT_ELBOW = 13
-RIGHT_ELBOW = 14
-LEFT_WRIST = 15
-RIGHT_WRIST = 16
-LEFT_HIP = 23
-RIGHT_HIP = 24
-LEFT_KNEE = 25
-RIGHT_KNEE = 26
-LEFT_ANKLE = 27
-RIGHT_ANKLE = 28
-
-UPPER_BODY_INDICES = (LEFT_SHOULDER, RIGHT_SHOULDER, LEFT_HIP, RIGHT_HIP)
-LOWER_BODY_INDICES = (LEFT_KNEE, RIGHT_KNEE, LEFT_ANKLE, RIGHT_ANKLE)
-
-
-class PostureMode(str, Enum):
-    """Modo de seguimiento activo según visibilidad del cuerpo en cámara."""
-
-    NONE = "NONE"
-    UPPER_BODY = "UPPER_BODY"
-    FULL_BODY = "FULL_BODY"
+from curituber.core.topology import (
+    LEFT_ANKLE,
+    LEFT_HIP,
+    LEFT_KNEE,
+    LEFT_SHOULDER,
+    LOWER_BODY_INDICES,
+    RIGHT_ANKLE,
+    RIGHT_HIP,
+    RIGHT_KNEE,
+    RIGHT_SHOULDER,
+)
+from curituber.core.types import PostureMode, PostureState
 
 
 @dataclass(frozen=True)
@@ -46,23 +32,6 @@ class PostureConfig:
     enter_full_body_frames: int = 5
     exit_full_body_frames: int = 8
     blend_speed: float = 6.0
-
-
-@dataclass
-class PostureState:
-    """Resultado por frame del analizador de postura y cadera."""
-
-    mode: PostureMode
-    lower_body_blend: float
-    body_yaw_deg: float
-    hip_yaw_deg: float
-    hip_roll_deg: float
-    torso_twist_deg: float
-    hip_sway: float
-    hip_center_xy: tuple[float, float]
-    hips_visible: bool
-    upper_confidence: float
-    lower_confidence: float
 
 
 def _in_frame(xy: np.ndarray, margin_y: float) -> bool:
@@ -125,7 +94,6 @@ def compute_hip_metrics(
     hip_sway = (hip_mid_x - sh_mid_x) / max(0.06, sh_width)
 
     if not hips_visible:
-        # Si la cadera está fuera de cuadro, amortiguamos métricas dependientes de ella.
         hip_roll *= 0.25
         torso_twist *= 0.25
 
@@ -201,8 +169,7 @@ class PostureAnalyzer:
             and float(visibility[LEFT_KNEE]) >= self.config.lower_visibility_threshold
             and float(visibility[RIGHT_KNEE]) >= self.config.lower_visibility_threshold
         )
-        ankles_ok = left_ankle_ok or right_ankle_ok
-        full_body_visible = knees_ok and ankles_ok
+        full_body_visible = knees_ok and (left_ankle_ok or right_ankle_ok)
 
         lower_vis = visibility[list(LOWER_BODY_INDICES)]
         lower_conf = float(np.mean(lower_vis)) if knees_in_frame else 0.0

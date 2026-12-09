@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import argparse
-from curituber.models import MODEL_SPECS, ensure_models
-from curituber.preview import run_tracking_loop
+
+from curituber.app.track_runner import run_tracking_loop
+from curituber.assets.models import MODEL_SPECS, ensure_models
 
 
 def _build_parser() -> argparse.ArgumentParser:
