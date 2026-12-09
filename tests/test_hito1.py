@@ -7,6 +7,7 @@ import math
 import numpy as np
 import pytest
 
+from curituber.audio import compute_speech_openness
 from curituber.filters import OneEuroFilter, VectorOneEuroFilter
 from curituber.posture import (
     LEFT_ANKLE,
@@ -22,12 +23,17 @@ from curituber.posture import (
     PostureAnalyzer,
     PostureConfig,
     PostureMode,
+    compute_hip_metrics,
     estimate_torso_yaw_deg,
 )
 from curituber.tracker import (
+    BLENDSHAPE_KEYS,
+    FACE_LANDMARK_COUNT,
     BodyFaceTracker,
     assign_detected_hands,
+    estimate_gaze_xy,
     estimate_hand_openness,
+    rotation_matrix_to_euler_deg,
 )
 
 
@@ -165,6 +171,77 @@ def test_hand_openness_and_wrist_assignment() -> None:
     assert r_idx == 0
 
 
+def test_face_euler_and_gaze_helpers() -> None:
+    assert len(BLENDSHAPE_KEYS) == 51
+    assert "mouthFunnel" in BLENDSHAPE_KEYS
+    assert "mouthPucker" in BLENDSHAPE_KEYS
+
+    eye_rot = np.eye(3, dtype=np.float32)
+    assert np.allclose(rotation_matrix_to_euler_deg(eye_rot), [0.0, 0.0, 0.0], atol=1e-4)
+
+    ang = math.radians(30.0)
+    rot_y = np.array(
+        [
+            [math.cos(ang), 0.0, math.sin(ang)],
+            [0.0, 1.0, 0.0],
+            [-math.sin(ang), 0.0, math.cos(ang)],
+        ],
+        dtype=np.float32,
+    )
+    euler = rotation_matrix_to_euler_deg(rot_y)
+    assert math.isclose(float(euler[1]), 30.0, abs_tol=1e-2)
+
+    gx, gy = estimate_gaze_xy(
+        {
+            "eyeLookOutLeft": 0.0,
+            "eyeLookInLeft": 0.8,
+            "eyeLookInRight": 0.0,
+            "eyeLookOutRight": 0.8,
+            "eyeLookUpLeft": 0.6,
+            "eyeLookUpRight": 0.6,
+            "eyeLookDownLeft": 0.0,
+            "eyeLookDownRight": 0.0,
+        }
+    )
+    assert gx < -0.7
+    assert gy > 0.5
+
+
+def test_hip_metrics_roll_sway_and_twist() -> None:
+    world, image, vis = _make_pose(yaw_deg=0.0)
+    # Cadera desplazada a la derecha en imagen y bajada en lado derecho
+    image[LEFT_HIP, 0] = 0.65
+    image[RIGHT_HIP, 0] = 0.55
+    image[LEFT_SHOULDER, 0] = 0.55
+    image[RIGHT_SHOULDER, 0] = 0.45
+    world[RIGHT_HIP, 1] += 0.08
+    # Hombros girados +30 grados respecto a cadera
+    rad = math.radians(30.0)
+    world[LEFT_SHOULDER] = [math.cos(rad) * 0.2, -0.4, -math.sin(rad) * 0.2]
+    world[RIGHT_SHOULDER] = [-math.cos(rad) * 0.2, -0.4, math.sin(rad) * 0.2]
+
+    hips_ok, hip_yaw, hip_roll, twist, sway, hip_xy = compute_hip_metrics(world, image, vis)
+    assert hips_ok is True
+    assert math.isclose(hip_yaw, 0.0, abs_tol=1e-3)
+    assert hip_roll > 15.0
+    assert math.isclose(twist, 30.0, abs_tol=1.0)
+    assert sway > 0.5
+    assert math.isclose(hip_xy[0], 0.60, abs_tol=1e-3)
+
+
+def test_speech_openness_gate_and_vowels() -> None:
+    silence = np.full((1024,), 0.001, dtype=np.float32)
+    _, open_sil, active_sil = compute_speech_openness(silence, noise_floor=0.008)
+    assert open_sil == 0.0
+    assert active_sil is False
+
+    t = np.arange(1024, dtype=np.float32) / 48000.0
+    vowel = (0.12 * np.sin(2.0 * math.pi * 220.0 * t)).astype(np.float32)
+    _, open_vox, active_vox = compute_speech_openness(vowel, noise_floor=0.008, gain=1.0)
+    assert active_vox is True
+    assert 0.3 <= open_vox <= 1.0
+
+
 def test_tracker_smoke_on_blank_frame() -> None:
     frame = np.zeros((360, 640, 3), dtype=np.uint8)
     with BodyFaceTracker(
@@ -173,13 +250,19 @@ def test_tracker_smoke_on_blank_frame() -> None:
         hands_mode="always",
         auto_download=False,
     ) as tracker:
-        res = tracker.process_rgb(frame, timestamp_s=0.1)
+        res = tracker.process_rgb(frame, timestamp_s=0.1, mic_mouth_open=0.65)
         assert res.pose_world.shape == (33, 3)
         assert res.pose_image.shape == (33, 2)
         assert res.pose_visibility.shape == (33,)
         assert res.left_hand_world.shape == (21, 3)
         assert res.right_hand_image.shape == (21, 2)
+        assert res.face_image.shape == (FACE_LANDMARK_COUNT, 2)
+        assert res.head_euler_deg.shape == (3,)
+        assert len(res.face_blendshapes) == 51
         assert res.pose_detected is False
+        assert res.face_detected is False
         assert res.left_hand_detected is False
         assert res.right_hand_detected is False
         assert res.posture.mode == PostureMode.NONE
+        assert math.isclose(res.mic_mouth_open, 0.65, abs_tol=1e-4)
+        assert math.isclose(res.mouth_open_effective, 0.65, abs_tol=1e-4)
