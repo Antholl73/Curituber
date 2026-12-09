@@ -42,6 +42,14 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Tracking de manos (auto=activo en solo torso o muñecas en cuadro).",
     )
     tr.add_argument("--no-face", action="store_true", help="Desactiva FaceLandmarker.")
+    tr.add_argument("--no-mic", action="store_true", help="Desactiva lip-sync por micrófono.")
+    tr.add_argument("--mic-device", default=None, help="Índice o nombre del micrófono.")
+    tr.add_argument(
+        "--mic-gain",
+        type=float,
+        default=1.0,
+        help="Sensibilidad del micrófono para lip-sync (por defecto 1.0).",
+    )
     tr.add_argument("--no-mirror", action="store_true", help="No invertir horizontalmente la cámara.")
     tr.add_argument(
         "--headless",
@@ -71,6 +79,11 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.command == "track":
         device: int | str = int(args.device) if args.device.isdigit() else args.device
+        mic_dev: int | str | None = (
+            int(args.mic_device)
+            if args.mic_device is not None and args.mic_device.isdigit()
+            else args.mic_device
+        )
         stats = run_tracking_loop(
             device=device,
             width=args.width,
@@ -80,6 +93,9 @@ def main(argv: list[str] | None = None) -> int:
             pose_variant=args.pose_model,
             enable_face=not args.no_face,
             hands_mode=args.hands,
+            enable_mic=not args.no_mic,
+            mic_device=mic_dev,
+            mic_gain=args.mic_gain,
             headless=args.headless,
             max_frames=args.frames,
             mirror=not args.no_mirror,

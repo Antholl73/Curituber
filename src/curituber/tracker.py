@@ -9,6 +9,7 @@ import mediapipe as mp
 from mediapipe.tasks import python as mp_python
 from mediapipe.tasks.python import vision as mp_vision
 import numpy as np
+from scipy.spatial.transform import Rotation
 
 from curituber.filters import VectorOneEuroFilter
 from curituber.models import MODEL_SPECS, ensure_models, get_models_dir
@@ -21,14 +22,63 @@ from curituber.posture import (
 )
 
 
+# 51 blendshapes ARKit entregados por MediaPipe FaceLandmarker (excluye '_neutral').
 BLENDSHAPE_KEYS: tuple[str, ...] = (
+    "browDownLeft",
+    "browDownRight",
+    "browInnerUp",
+    "browOuterUpLeft",
+    "browOuterUpRight",
+    "cheekPuff",
+    "cheekSquintLeft",
+    "cheekSquintRight",
     "eyeBlinkLeft",
     "eyeBlinkRight",
+    "eyeLookDownLeft",
+    "eyeLookDownRight",
+    "eyeLookInLeft",
+    "eyeLookInRight",
+    "eyeLookOutLeft",
+    "eyeLookOutRight",
+    "eyeLookUpLeft",
+    "eyeLookUpRight",
+    "eyeSquintLeft",
+    "eyeSquintRight",
+    "eyeWideLeft",
+    "eyeWideRight",
+    "jawForward",
+    "jawLeft",
     "jawOpen",
+    "jawRight",
+    "mouthClose",
+    "mouthDimpleLeft",
+    "mouthDimpleRight",
+    "mouthFrownLeft",
+    "mouthFrownRight",
+    "mouthFunnel",
+    "mouthLeft",
+    "mouthLowerDownLeft",
+    "mouthLowerDownRight",
+    "mouthPressLeft",
+    "mouthPressRight",
+    "mouthPucker",
+    "mouthRight",
+    "mouthRollLower",
+    "mouthRollUpper",
+    "mouthShrugLower",
+    "mouthShrugUpper",
     "mouthSmileLeft",
     "mouthSmileRight",
-    "browInnerUp",
+    "mouthStretchLeft",
+    "mouthStretchRight",
+    "mouthUpperUpLeft",
+    "mouthUpperUpRight",
+    "noseSneerLeft",
+    "noseSneerRight",
 )
+_BLENDSHAPE_INDEX: dict[str, int] = {name: i for i, name in enumerate(BLENDSHAPE_KEYS)}
+
+FACE_LANDMARK_COUNT = 478
 
 # Conexiones principales del cuerpo para diagnóstico en Hito 1
 POSE_CONNECTIONS: tuple[tuple[int, int], ...] = (
@@ -56,6 +106,26 @@ HAND_CONNECTIONS: tuple[tuple[int, int], ...] = (
     (5, 9), (9, 13), (13, 17),
 )
 
+_FACE_CONNS = mp_vision.FaceLandmarksConnections
+FACE_OVAL_CONNECTIONS: tuple[tuple[int, int], ...] = tuple(
+    (c.start, c.end) for c in _FACE_CONNS.FACE_LANDMARKS_FACE_OVAL
+)
+FACE_LIPS_CONNECTIONS: tuple[tuple[int, int], ...] = tuple(
+    (c.start, c.end) for c in _FACE_CONNS.FACE_LANDMARKS_LIPS
+)
+FACE_EYE_CONNECTIONS: tuple[tuple[int, int], ...] = tuple(
+    (c.start, c.end)
+    for c in (*_FACE_CONNS.FACE_LANDMARKS_LEFT_EYE, *_FACE_CONNS.FACE_LANDMARKS_RIGHT_EYE)
+)
+FACE_IRIS_CONNECTIONS: tuple[tuple[int, int], ...] = tuple(
+    (c.start, c.end)
+    for c in (*_FACE_CONNS.FACE_LANDMARKS_LEFT_IRIS, *_FACE_CONNS.FACE_LANDMARKS_RIGHT_IRIS)
+)
+FACE_EYEBROW_CONNECTIONS: tuple[tuple[int, int], ...] = tuple(
+    (c.start, c.end)
+    for c in (*_FACE_CONNS.FACE_LANDMARKS_LEFT_EYEBROW, *_FACE_CONNS.FACE_LANDMARKS_RIGHT_EYEBROW)
+)
+
 _FINGERTIP_INDICES = (4, 8, 12, 16, 20)
 
 
@@ -77,8 +147,13 @@ class TrackingFrame:
     right_hand_image: np.ndarray  # (21, 2) float32 normalizado [0, 1]
     left_hand_openness: float
     right_hand_openness: float
+    face_image: np.ndarray  # (478, 2) float32 normalizado [0, 1]
     face_blendshapes: dict[str, float]
+    mic_mouth_open: float
+    mouth_open_effective: float
     head_rotation_matrix: np.ndarray | None  # (3, 3) float32 o None
+    head_euler_deg: np.ndarray  # (3,) float32 [pitch, yaw, roll] en grados
+    gaze_xy: tuple[float, float]  # mirada horizontal/vertical aproximada en [-1, 1]
     posture: PostureState
 
 
@@ -86,15 +161,43 @@ def _extract_blendshape_vector(
     result: mp_vision.FaceLandmarkerResult,
     out: np.ndarray,
 ) -> bool:
-    """Rellena `out` con las expresiones faciales clave y devuelve si hubo detección."""
+    """Rellena `out` con los 51 blendshapes ARKit y devuelve si hubo detección."""
     if not result.face_blendshapes:
         out.fill(0.0)
         return False
 
-    by_name = {c.category_name: float(c.score) for c in result.face_blendshapes[0]}
-    for idx, key in enumerate(BLENDSHAPE_KEYS):
-        out[idx] = by_name.get(key, 0.0)
+    out.fill(0.0)
+    for cat in result.face_blendshapes[0]:
+        idx = _BLENDSHAPE_INDEX.get(cat.category_name)
+        if idx is not None:
+            out[idx] = float(cat.score)
     return True
+
+
+def rotation_matrix_to_euler_deg(rot: np.ndarray) -> np.ndarray:
+    """Convierte una matriz 3x3 de rotación facial a ángulos [pitch, yaw, roll] en grados."""
+    u, _, vt = np.linalg.svd(np.asarray(rot[:3, :3], dtype=np.float64))
+    ortho = u @ vt
+    if np.linalg.det(ortho) < 0.0:
+        u[:, -1] *= -1.0
+        ortho = u @ vt
+    euler = Rotation.from_matrix(ortho).as_euler("xyz", degrees=True)
+    return euler.astype(np.float32)
+
+
+def estimate_gaze_xy(blendshapes: dict[str, float]) -> tuple[float, float]:
+    """Calcula vector de mirada (x: der/izq, y: arriba/abajo) en [-1, 1]."""
+    left_x = blendshapes.get("eyeLookOutLeft", 0.0) - blendshapes.get("eyeLookInLeft", 0.0)
+    right_x = blendshapes.get("eyeLookInRight", 0.0) - blendshapes.get("eyeLookOutRight", 0.0)
+    gx = 0.5 * (left_x + right_x)
+
+    up = 0.5 * (blendshapes.get("eyeLookUpLeft", 0.0) + blendshapes.get("eyeLookUpRight", 0.0))
+    down = 0.5 * (blendshapes.get("eyeLookDownLeft", 0.0) + blendshapes.get("eyeLookDownRight", 0.0))
+    gy = up - down
+    return (
+        float(np.clip(gx, -1.0, 1.0)),
+        float(np.clip(gy, -1.0, 1.0)),
+    )
 
 
 def estimate_hand_openness(hand_world: np.ndarray) -> float:
@@ -200,8 +303,8 @@ class BodyFaceTracker:
         hands_mode: str = "auto",
         models_dir: Path | None = None,
         auto_download: bool = True,
-        min_cutoff: float = 1.4,
-        beta: float = 0.03,
+        min_cutoff: float = 1.8,
+        beta: float = 0.12,
     ) -> None:
         if hands_mode not in ("auto", "always", "off"):
             raise ValueError(f"hands_mode inválido: {hands_mode}")
@@ -236,9 +339,9 @@ class BodyFaceTracker:
                 base_options=mp_python.BaseOptions(model_asset_path=str(paths["face"])),
                 running_mode=mp_vision.RunningMode.VIDEO,
                 num_faces=1,
-                min_face_detection_confidence=0.5,
-                min_face_presence_confidence=0.5,
-                min_tracking_confidence=0.5,
+                min_face_detection_confidence=0.45,
+                min_face_presence_confidence=0.45,
+                min_tracking_confidence=0.45,
                 output_face_blendshapes=True,
                 output_facial_transformation_matrixes=True,
             )
@@ -258,10 +361,14 @@ class BodyFaceTracker:
 
         self._posture = PostureAnalyzer()
         self._world_filter = VectorOneEuroFilter((33, 3), min_cutoff=min_cutoff, beta=beta)
-        self._image_filter = VectorOneEuroFilter((33, 2), min_cutoff=min_cutoff * 1.4, beta=beta)
+        self._image_filter = VectorOneEuroFilter((33, 2), min_cutoff=2.2, beta=0.45)
         self._blend_filter = VectorOneEuroFilter(
-            (len(BLENDSHAPE_KEYS),), min_cutoff=2.2, beta=0.05
+            (len(BLENDSHAPE_KEYS),), min_cutoff=2.4, beta=0.06
         )
+        self._face_image_filter = VectorOneEuroFilter(
+            (FACE_LANDMARK_COUNT, 2), min_cutoff=2.4, beta=0.06
+        )
+        self._head_euler_filter = VectorOneEuroFilter((3,), min_cutoff=1.8, beta=0.04)
         self._left_hand_world_filter = VectorOneEuroFilter((21, 3), min_cutoff=1.8, beta=0.06)
         self._left_hand_image_filter = VectorOneEuroFilter((21, 2), min_cutoff=2.2, beta=0.06)
         self._right_hand_world_filter = VectorOneEuroFilter((21, 3), min_cutoff=1.8, beta=0.06)
@@ -272,6 +379,8 @@ class BodyFaceTracker:
         self._raw_image = np.zeros((33, 2), dtype=np.float32)
         self._visibility = np.zeros((33,), dtype=np.float32)
         self._raw_blend = np.zeros((len(BLENDSHAPE_KEYS),), dtype=np.float32)
+        self._raw_face_image = np.zeros((FACE_LANDMARK_COUNT, 2), dtype=np.float32)
+        self._raw_head_euler = np.zeros((3,), dtype=np.float32)
         self._raw_left_hand_world = np.zeros((21, 3), dtype=np.float32)
         self._raw_left_hand_image = np.zeros((21, 2), dtype=np.float32)
         self._raw_right_hand_world = np.zeros((21, 3), dtype=np.float32)
@@ -299,7 +408,12 @@ class BodyFaceTracker:
                 return True
         return False
 
-    def process_rgb(self, rgb_frame: np.ndarray, timestamp_s: float | None = None) -> TrackingFrame:
+    def process_rgb(
+        self,
+        rgb_frame: np.ndarray,
+        timestamp_s: float | None = None,
+        mic_mouth_open: float = 0.0,
+    ) -> TrackingFrame:
         """Ejecuta pose + manos + cara sobre un frame RGB uint8 y aplica suavizado."""
         ts_s = time.perf_counter() if timestamp_s is None else float(timestamp_s)
         ts_ms = int(ts_s * 1000.0)
@@ -389,16 +503,37 @@ class BodyFaceTracker:
 
         face_detected = False
         head_rot: np.ndarray | None = None
+        smooth_face_image = self._raw_face_image
+        smooth_head_euler = self._raw_head_euler
+
         if self._face_detector is not None:
             face_res = self._face_detector.detect_for_video(mp_image, ts_ms)
-            face_detected = _extract_blendshape_vector(face_res, self._raw_blend)
+            has_lms = bool(face_res.face_landmarks)
+            has_blend = _extract_blendshape_vector(face_res, self._raw_blend)
+            face_detected = has_lms or has_blend
             if face_detected:
                 smooth_blend = self._blend_filter(self._raw_blend, ts_s)
+                if has_lms:
+                    flms = face_res.face_landmarks[0]
+                    limit = min(FACE_LANDMARK_COUNT, len(flms))
+                    for j in range(limit):
+                        self._raw_face_image[j, 0] = flms[j].x
+                        self._raw_face_image[j, 1] = flms[j].y
+                    smooth_face_image = self._face_image_filter(self._raw_face_image, ts_s)
+                else:
+                    self._face_image_filter.reset()
+
                 if face_res.facial_transformation_matrixes:
                     mat = np.asarray(face_res.facial_transformation_matrixes[0], dtype=np.float32)
                     head_rot = mat[:3, :3].copy()
+                    np.copyto(self._raw_head_euler, rotation_matrix_to_euler_deg(head_rot))
+                    smooth_head_euler = self._head_euler_filter(self._raw_head_euler, ts_s)
+                else:
+                    self._head_euler_filter.reset()
             else:
                 self._blend_filter.reset()
+                self._face_image_filter.reset()
+                self._head_euler_filter.reset()
                 smooth_blend = self._raw_blend
         else:
             smooth_blend = self._raw_blend
@@ -407,6 +542,13 @@ class BodyFaceTracker:
             key: float(np.clip(smooth_blend[idx], 0.0, 1.0))
             for idx, key in enumerate(BLENDSHAPE_KEYS)
         }
+        mic_val = float(np.clip(mic_mouth_open, 0.0, 1.0))
+        vis_jaw = blend_dict.get("jawOpen", 0.0)
+        effective_mouth = (
+            float(np.clip(max(vis_jaw, mic_val * 0.85), 0.0, 1.0))
+            if face_detected
+            else mic_val
+        )
 
         return TrackingFrame(
             timestamp_s=ts_s,
@@ -423,8 +565,13 @@ class BodyFaceTracker:
             right_hand_image=smooth_rh_image,
             left_hand_openness=left_open,
             right_hand_openness=right_open,
+            face_image=smooth_face_image,
             face_blendshapes=blend_dict,
+            mic_mouth_open=mic_val,
+            mouth_open_effective=effective_mouth,
             head_rotation_matrix=head_rot,
+            head_euler_deg=smooth_head_euler,
+            gaze_xy=estimate_gaze_xy(blend_dict),
             posture=posture_state,
         )
 
