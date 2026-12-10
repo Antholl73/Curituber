@@ -510,3 +510,52 @@ def test_hands_behind_head_go_to_nape() -> None:
     assert float(wr_occ[2]) <= -0.10
     assert 1.46 <= float(wl_occ[1]) <= 1.68
     assert float(wl_occ[0]) >= 0.04 and float(wr_occ[0]) <= -0.04
+
+
+def test_crossed_chest_arms_engage_ik_without_nape_or_elbow_flip() -> None:
+    def _solve_arms(tf: TrackingFrame) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+        pose = HumanoidRetargeter().solve(tf)
+        q_chest = quat_mul(
+            pose.local_rotations["hips"],
+            quat_mul(pose.local_rotations["spine"], pose.local_rotations["chest"]),
+        )
+        wrists, uppers = [], []
+        for sign, side in ((1.0, "left"), (-1.0, "right")):
+            q_clav = quat_mul(q_chest, pose.local_rotations[f"{side}Shoulder"])
+            q_upper = quat_mul(q_clav, pose.local_rotations[f"{side}UpperArm"])
+            q_lower = quat_mul(q_upper, pose.local_rotations[f"{side}LowerArm"])
+            rest = np.array([sign, 0.0, 0.0], dtype=np.float32)
+            u_dir = quat_rotate_vec(q_upper, rest)
+            l_dir = quat_rotate_vec(q_lower, rest)
+            uppers.append(u_dir)
+            wrists.append(np.array([sign * 0.18, 1.36, 0.0], dtype=np.float32) + u_dir * 0.26 + l_dir * 0.24)
+        return wrists[0], wrists[1], uppers[0], uppers[1]
+
+    # Brazo izquierdo cruzado al pecho bajo (-X), brazo derecho cruzado alto al frente (+X) sin HandLandmarker,
+    # con pose_world ruidoso (codos doblados hacia atrás +Z en MP = -Z en GL).
+    tf = _make_tracking_frame()
+    tf.pose_image[LEFT_SHOULDER] = [0.68, 0.55]
+    tf.pose_image[RIGHT_SHOULDER] = [0.32, 0.55]
+    tf.pose_image[LEFT_ELBOW] = [0.74, 0.72]
+    tf.pose_image[RIGHT_ELBOW] = [0.24, 0.62]  # rel_el_y = -0.194 (codo abierto pecho alto)
+    tf.pose_image[LEFT_WRIST] = [0.40, 0.62]  # debajo de hombros pero cruzado
+    tf.pose_image[RIGHT_WRIST] = [0.58, 0.43]  # cruzado al frente del pecho/cuello, sin mano detectada
+
+    # Pose world ruidoso intentando mandar los codos atrás y muñecas del lado errado
+    tf.pose_world[LEFT_ELBOW] = [0.25, 0.0, 0.30]
+    tf.pose_world[LEFT_WRIST] = [0.22, -0.05, 0.20]
+    tf.pose_world[RIGHT_ELBOW] = [-0.25, 0.0, 0.30]
+    tf.pose_world[RIGHT_WRIST] = [-0.18, -0.20, 0.20]
+
+    tf.left_hand_detected = True
+    tf.left_hand_image[0] = [0.40, 0.62]
+    tf.left_hand_image[9] = [0.37, 0.58]  # Palma izquierda cruzada hacia el costado derecho
+    tf.left_hand_world[0] = [0.05, 0.05, 0.0]
+    tf.left_hand_world[9] = [-0.03, -0.03, 0.0]
+
+    wl, wr, ul, ur = _solve_arms(tf)
+    assert float(wl[0]) <= -0.02  # Izquierdo cruza al frente hacia -X pese a estar bajo hombros
+    assert float(wl[2]) >= 0.10
+    assert float(wr[0]) >= 0.02   # Derecho cruza al frente hacia +X
+    assert float(wr[2]) >= 0.10   # No se dispara hacia la nuca (-Z) al cruzar alto
+    assert float(ul[2]) >= -0.25 and float(ur[2]) >= -0.25  # Codos no invierten hacia atrás

@@ -398,3 +398,35 @@ def test_single_hand_guard_confirms_sustained_side_change() -> None:
 
     # Una mano lejos de la trayectoria previa es otra mano: se respeta de inmediato.
     assert guard.resolve((0.80, 0.50), (None, 0), prev_l, prev_r) == (None, 0)
+
+
+def test_wide_cross_zone_keeps_sides() -> None:
+    # Sin penalización el_d2: manos muy cruzadas (izq en 0.30 cerca del codo der, der en 0.70 cerca del codo izq)
+    # no deben invertirse aunque las muñecas de Pose queden ambiguas en el centro.
+    pose_img = np.zeros((33, 2), dtype=np.float32)
+    pose_vis = np.full((33,), 0.85, dtype=np.float32)
+    pose_img[LEFT_ELBOW] = [0.74, 0.62]
+    pose_img[RIGHT_ELBOW] = [0.26, 0.62]
+    pose_img[LEFT_WRIST] = [0.46, 0.54]
+    pose_img[RIGHT_WRIST] = [0.54, 0.54]
+
+    wide_cross = SimpleNamespace(
+        hand_landmarks=[
+            _hand_lms(0.70, 0.54, 0.78, 0.48),  # Mano derecha que cruzó hasta +X
+            _hand_lms(0.30, 0.54, 0.22, 0.48),  # Mano izquierda que cruzó hasta -X
+        ],
+        handedness=[
+            [SimpleNamespace(category_name="Right", score=0.92)],
+            [SimpleNamespace(category_name="Left", score=0.92)],
+        ],
+    )
+    l_idx, r_idx = assign_detected_hands(
+        wide_cross,
+        True,
+        pose_img,
+        pose_vis,
+        prev_left_wrist=(0.34, 0.54),
+        prev_right_wrist=(0.66, 0.54),
+    )
+    assert l_idx == 1
+    assert r_idx == 0
