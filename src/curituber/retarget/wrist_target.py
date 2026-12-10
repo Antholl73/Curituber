@@ -171,13 +171,17 @@ def estimate_wrist_target_3d(
         el_offset_x = float(el_pt[0]) - float(sh_mid_2d[0])
         el_dx_norm = abs(el_offset_x) / sh_w_img
         rel_el_y = (float(sh_mid_2d[1]) - float(el_pt[1])) / sh_w_img
-        el_raised_wide = (el_offset_x * clav_sign > 0.0) and el_dx_norm >= 0.45 and rel_el_y >= -0.28
+        el_raised_wide = (el_offset_x * clav_sign > 0.0) and el_dx_norm >= 0.45 and rel_el_y >= -0.16
 
     if hand_detected:
         has_palm = float(np.max(np.abs(hand_image[9]))) > 1e-4
         target_2d = hand_image[9] if has_palm else hand_image[0]
         rel_y_sh = (float(sh_mid_2d[1]) - float(target_2d[1])) / sh_w_img
+        cross_sign = ((float(target_2d[0]) - float(sh_mid_2d[0])) / sh_w_img) * clav_sign
         blend = float(np.clip((rel_y_sh + 0.05) / 0.30, 0.0, 1.0))
+        if rel_y_sh > -0.65:
+            cross_blend = float(np.clip((0.12 - cross_sign) / 0.22, 0.0, 1.0))
+            blend = max(blend, cross_blend)
 
         scale_res = _estimate_hand_depth_from_scale(
             frame, cal, hand_image, hand_world, sh_l, sh_r
@@ -198,15 +202,21 @@ def estimate_wrist_target_3d(
         if float(pose_vis[pose_wrist_idx]) >= min_limb_vis:
             target_2d = frame.pose_image[pose_wrist_idx]
             rel_y_sh = (float(sh_mid_2d[1]) - float(target_2d[1])) / sh_w_img
-            dx_norm = abs(float(target_2d[0]) - float(sh_mid_2d[0])) / sh_w_img
+            signed_dx_norm = ((float(target_2d[0]) - float(sh_mid_2d[0])) / sh_w_img) * clav_sign
+            dx_norm = abs(signed_dx_norm)
             blend_y = float(np.clip((rel_y_sh - 0.10) / 0.25, 0.0, 1.0))
+            cross_blend = (
+                float(np.clip((-0.05 - signed_dx_norm) / 0.18, 0.0, 1.0))
+                if rel_y_sh > -0.55
+                else 0.0
+            )
             blend_x = float(np.clip((0.85 - dx_norm) / 0.25, 0.0, 1.0))
-            blend = blend_y * blend_x
-        elif el_raised_wide and el_dx_norm >= 0.48 and rel_el_y >= -0.22:
+            blend = max(blend_y, cross_blend) * blend_x
+        elif el_raised_wide and el_dx_norm >= 0.48 and rel_el_y >= -0.14:
             nape_elbow_only = True
             target_2d = sh_mid_2d
             blend = float(np.clip((el_dx_norm - 0.48) / 0.16, 0.0, 1.0)) * float(
-                np.clip((rel_el_y + 0.22) / 0.16, 0.0, 1.0)
+                np.clip((rel_el_y + 0.14) / 0.14, 0.0, 1.0)
             )
         else:
             return None
@@ -256,10 +266,14 @@ def estimate_wrist_target_3d(
     nape_weight = 0.0
     if nape_elbow_only:
         nape_weight = 1.0
-    elif not hand_detected and 0.10 <= target_dy <= 0.34:
-        if el_raised_wide or z_from_pose < 0.12:
+    elif (
+        not hand_detected
+        and 0.13 <= target_dy <= 0.34
+        and (target_dx * clav_sign) >= -0.045
+    ):
+        if el_raised_wide or z_from_pose < 0.06:
             wx = float(np.clip(1.0 - max(0.0, abs(target_dx) - 0.11) / 0.13, 0.0, 1.0))
-            wy_low = float(np.clip((target_dy - 0.10) / 0.06, 0.0, 1.0))
+            wy_low = float(np.clip((target_dy - 0.13) / 0.05, 0.0, 1.0))
             wy_high = float(np.clip((0.35 - target_dy) / 0.05, 0.0, 1.0))
             nape_weight = wx * wy_low * wy_high
 
@@ -274,10 +288,15 @@ def estimate_wrist_target_3d(
     if frame.hand_over_face or frame.hand_over_mouth:
         torso_overlap = 1.0
     center_proximity = float(np.clip(1.0 - abs(target_dx) / 0.24, 0.0, 1.0))
-    front_clear_z = torso_overlap * (0.145 + 0.020 * center_proximity) * (1.0 - 0.72 * head_top_t)
+    chest_top_t = float(np.clip((target_dy - 0.02) / 0.10, 0.0, 1.0))
+    front_clear_z = (
+        torso_overlap
+        * (0.118 + 0.027 * chest_top_t + 0.020 * center_proximity)
+        * (1.0 - 0.72 * head_top_t)
+    )
     target_dz_front = (
         max(z_est, front_clear_z)
-        if (target_dy > -0.08 or frame.hand_over_face)
+        if (target_dy > -0.35 or frame.hand_over_face)
         else z_est
     )
     target_dz = (1.0 - nape_weight) * target_dz_front + nape_weight * (-0.135)

@@ -190,6 +190,16 @@ class HumanoidRetargeter:
                 front_dir,
                 prefer_back=prefer_back,
             )
+            if not prefer_back:
+                mid_pos = 0.5 * (elbow_pos + wrist_safe)
+                mid_safe = push_out_of_sphere(
+                    mid_pos,
+                    chest_center,
+                    self.config.chest_keepout_radius * 0.90,
+                    front_dir,
+                    prefer_back=False,
+                )
+                wrist_safe = wrist_safe + (mid_safe - mid_pos)
             dir_step = normalize(wrist_safe - elbow_pos)
             if float(np.linalg.norm(dir_step)) < 1e-4:
                 return l_dir
@@ -363,6 +373,17 @@ class HumanoidRetargeter:
                 else np.array([clav_sign * 0.35, -0.82, 0.45], dtype=np.float32)
             )
             elbow_hint = raw_u_dir if raw_u_dir is not None else normalize(default_hint)
+            if not behind_head and raw_u_dir is not None:
+                # Si la mano cruza al frente y Pose invierte el codo hacia atrás/adentro, acotarlo.
+                local_hint = quat_rotate_vec(quat_conj(chest_world), elbow_hint)
+                local_w = quat_rotate_vec(quat_conj(chest_world), wrist_target_3d - chest_center)
+                if float(local_w[2]) > 0.04:
+                    local_hint[2] = max(float(local_hint[2]), -0.05)
+                    if float(local_hint[0]) * clav_sign < -0.15:
+                        local_hint[0] = -0.15 * clav_sign
+                    h_norm = normalize(local_hint)
+                    if float(np.linalg.norm(h_norm)) > 1e-4:
+                        elbow_hint = quat_rotate_vec(chest_world, h_norm)
             ik_u, ik_l = solve_two_bone_ik(shoulder_pos, wrist_target_3d, elbow_hint)
             raw_u_dir = (
                 normalize((1.0 - ik_blend) * raw_u_dir + ik_blend * ik_u)
