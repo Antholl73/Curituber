@@ -8,11 +8,14 @@ import numpy as np
 
 from curituber.core.topology import (
     LEFT_ANKLE,
+    LEFT_EAR,
     LEFT_HIP,
     LEFT_KNEE,
     LEFT_SHOULDER,
     LOWER_BODY_INDICES,
+    NOSE,
     RIGHT_ANKLE,
+    RIGHT_EAR,
     RIGHT_HIP,
     RIGHT_KNEE,
     RIGHT_SHOULDER,
@@ -32,6 +35,11 @@ class PostureConfig:
     enter_full_body_frames: int = 5
     exit_full_body_frames: int = 8
     blend_speed: float = 6.0
+    shoulder_warmup_frames: int = 8
+    shoulder_deadzone: float = 0.045
+    shoulder_shrug_gain: float = 145.0
+    max_shoulder_up_deg: float = 25.0
+    max_shoulder_down_deg: float = 10.0
 
 
 def _in_frame(xy: np.ndarray, margin_y: float) -> bool:
@@ -100,6 +108,38 @@ def compute_hip_metrics(
     return hips_visible, hip_yaw, hip_roll, torso_twist, float(hip_sway), (hip_mid_x, hip_mid_y)
 
 
+def compute_shoulder_ratios(
+    image_landmarks: np.ndarray,
+    visibility: np.ndarray,
+) -> tuple[float, float] | None:
+    """Devuelve distancia vertical normalizada (izq, der) desde la cabeza a cada hombro."""
+    if (
+        float(visibility[LEFT_SHOULDER]) < 0.35
+        or float(visibility[RIGHT_SHOULDER]) < 0.35
+    ):
+        return None
+
+    sh_width = math.hypot(
+        float(image_landmarks[LEFT_SHOULDER, 0]) - float(image_landmarks[RIGHT_SHOULDER, 0]),
+        float(image_landmarks[LEFT_SHOULDER, 1]) - float(image_landmarks[RIGHT_SHOULDER, 1]),
+    )
+    if sh_width < 0.05:
+        return None
+
+    ears_l_ok = float(visibility[LEFT_EAR]) >= 0.30
+    ears_r_ok = float(visibility[RIGHT_EAR]) >= 0.30
+    if ears_l_ok and ears_r_ok:
+        head_y = 0.5 * (float(image_landmarks[LEFT_EAR, 1]) + float(image_landmarks[RIGHT_EAR, 1]))
+    elif float(visibility[NOSE]) >= 0.30:
+        head_y = float(image_landmarks[NOSE, 1]) + 0.04 * sh_width
+    else:
+        return None
+
+    ratio_l = (float(image_landmarks[LEFT_SHOULDER, 1]) - head_y) / sh_width
+    ratio_r = (float(image_landmarks[RIGHT_SHOULDER, 1]) - head_y) / sh_width
+    return ratio_l, ratio_r
+
+
 class PostureAnalyzer:
     """Detecta automáticamente si el usuario está de cuerpo completo o solo torso/sentado."""
 
@@ -110,6 +150,13 @@ class PostureAnalyzer:
         self._full_streak = 0
         self._miss_streak = 0
         self._last_t: float | None = None
+        self._neutral_sh_l: float | None = None
+        self._neutral_sh_r: float | None = None
+        self._last_sh_ratios: tuple[float, float] | None = None
+        self._sh_warmup_l: list[float] = []
+        self._sh_warmup_r: list[float] = []
+        self._sh_elev_l: float = 0.0
+        self._sh_elev_r: float = 0.0
 
     def reset(self) -> None:
         self._mode = PostureMode.NONE
@@ -117,6 +164,22 @@ class PostureAnalyzer:
         self._full_streak = 0
         self._miss_streak = 0
         self._last_t = None
+        self._neutral_sh_l = None
+        self._neutral_sh_r = None
+        self._last_sh_ratios = None
+        self._sh_warmup_l.clear()
+        self._sh_warmup_r.clear()
+        self._sh_elev_l = 0.0
+        self._sh_elev_r = 0.0
+
+    def calibrate_shoulders(self) -> None:
+        """Fija la altura actual de los hombros como postura neutra (0°)."""
+        if self._last_sh_ratios is not None:
+            self._neutral_sh_l, self._neutral_sh_r = self._last_sh_ratios
+            self._sh_warmup_l.clear()
+            self._sh_warmup_r.clear()
+            self._sh_elev_l = 0.0
+            self._sh_elev_r = 0.0
 
     def update(
         self,
@@ -208,6 +271,49 @@ class PostureAnalyzer:
             visibility,
             hip_vis_threshold=self.config.hip_visibility_threshold,
         )
+
+        ratios = compute_shoulder_ratios(image_landmarks, visibility)
+        if ratios is not None:
+            self._last_sh_ratios = ratios
+            if self._neutral_sh_l is None or self._neutral_sh_r is None:
+                self._sh_warmup_l.append(ratios[0])
+                self._sh_warmup_r.append(ratios[1])
+                if len(self._sh_warmup_l) >= max(1, self.config.shoulder_warmup_frames):
+                    self._neutral_sh_l = float(np.median(self._sh_warmup_l))
+                    self._neutral_sh_r = float(np.median(self._sh_warmup_r))
+                left_sh_deg = 0.0
+                right_sh_deg = 0.0
+            else:
+                dz = self.config.shoulder_deadzone
+                delta_l = self._neutral_sh_l - ratios[0]
+                delta_r = self._neutral_sh_r - ratios[1]
+                eff_l = (delta_l - math.copysign(dz, delta_l)) if abs(delta_l) > dz else 0.0
+                eff_r = (delta_r - math.copysign(dz, delta_r)) if abs(delta_r) > dz else 0.0
+
+                tgt_l = float(
+                    np.clip(
+                        eff_l * self.config.shoulder_shrug_gain,
+                        -self.config.max_shoulder_down_deg,
+                        self.config.max_shoulder_up_deg,
+                    )
+                )
+                tgt_r = float(
+                    np.clip(
+                        eff_r * self.config.shoulder_shrug_gain,
+                        -self.config.max_shoulder_down_deg,
+                        self.config.max_shoulder_up_deg,
+                    )
+                )
+                self._sh_elev_l += (tgt_l - self._sh_elev_l) * 0.35
+                self._sh_elev_r += (tgt_r - self._sh_elev_r) * 0.35
+                left_sh_deg = self._sh_elev_l
+                right_sh_deg = self._sh_elev_r
+        else:
+            self._sh_elev_l *= 0.85
+            self._sh_elev_r *= 0.85
+            left_sh_deg = self._sh_elev_l
+            right_sh_deg = self._sh_elev_r
+
         return PostureState(
             mode=self._mode,
             lower_body_blend=float(self._lower_blend),
@@ -220,4 +326,6 @@ class PostureAnalyzer:
             hips_visible=hips_visible,
             upper_confidence=upper_conf,
             lower_confidence=lower_conf,
+            left_shoulder_elev_deg=left_sh_deg,
+            right_shoulder_elev_deg=right_sh_deg,
         )

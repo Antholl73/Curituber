@@ -31,6 +31,8 @@ class PostureState:
     hips_visible: bool
     upper_confidence: float
     lower_confidence: float
+    left_shoulder_elev_deg: float = 0.0
+    right_shoulder_elev_deg: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -68,6 +70,10 @@ class TrackingFrame:
     head_euler_deg: np.ndarray  # (3,) float32 [pitch, yaw, roll] en grados
     gaze_xy: tuple[float, float]  # mirada horizontal/vertical en [-1, 1]
     posture: PostureState
+    hand_over_face: bool = False
+    hand_over_mouth: bool = False
+    face_pose_confidence: float = 0.0
+    image_aspect: float = 4.0 / 3.0
 
 
 @dataclass
@@ -81,6 +87,22 @@ class CalibrationState:
     def __post_init__(self) -> None:
         if self.head_offset_deg is None:
             self.head_offset_deg = np.zeros((3,), dtype=np.float32)
+
+
+@dataclass
+class AvatarPose:
+    """Pose esquelética y facial en espacio 3D lista para animar cualquier avatar."""
+
+    root_translation: np.ndarray  # (3,) float32 desplazamiento mundial de la cadera
+    local_rotations: dict[str, np.ndarray]  # hueso -> cuaternión local [x, y, z, w]
+    mouth_open: float
+    smile: float
+    blink_left: float
+    blink_right: float
+    gaze_xy: tuple[float, float]
+    left_hand_openness: float
+    right_hand_openness: float
+    lower_body_blend: float
 
 
 @dataclass

@@ -6,6 +6,9 @@ from mediapipe.tasks.python import vision as mp_vision
 
 
 # Índices clave de MediaPipe Pose (33 landmarks)
+NOSE = 0
+LEFT_EAR = 7
+RIGHT_EAR = 8
 LEFT_SHOULDER = 11
 RIGHT_SHOULDER = 12
 LEFT_ELBOW = 13
