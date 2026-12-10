@@ -35,6 +35,7 @@ class GlfwWindow:
         glfw.swap_interval(1 if vsync else 0)
 
         self._window = window
+        self._prev_keys: dict[int, bool] = {}
         self.ctx: moderngl.Context = moderngl.create_context()
 
     def should_close(self) -> bool:
@@ -46,9 +47,19 @@ class GlfwWindow:
         )
 
     def calibrate_pressed(self) -> bool:
-        return glfw.get_key(self._window, glfw.KEY_C) == glfw.PRESS
+        return self.key_just_pressed(glfw.KEY_C)
 
-    def begin_frame(self, clear_rgba: tuple[float, float, float, float] = (0.05, 0.05, 0.07, 1.0)) -> tuple[int, int]:
+    def key_just_pressed(self, key: int) -> bool:
+        """Devuelve True una sola vez en el flanco de subida al presionar `key`."""
+        pressed = glfw.get_key(self._window, key) == glfw.PRESS
+        was_pressed = self._prev_keys.get(key, False)
+        self._prev_keys[key] = pressed
+        return pressed and not was_pressed
+
+    def begin_frame(
+        self,
+        clear_rgba: tuple[float, float, float, float] = (0.05, 0.05, 0.07, 1.0),
+    ) -> tuple[int, int]:
         fb_w, fb_h = glfw.get_framebuffer_size(self._window)
         w, h = max(1, fb_w), max(1, fb_h)
         self.ctx.viewport = (0, 0, w, h)

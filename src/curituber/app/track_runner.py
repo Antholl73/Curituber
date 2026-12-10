@@ -99,6 +99,7 @@ def run_tracking_loop(
                     t1 = time.perf_counter()
 
                     if window is not None and window.calibrate_pressed():
+                        tracker.calibrate_neutral()
                         if result.pose_detected:
                             calibration.yaw_offset_deg = result.posture.body_yaw_deg
                             calibration.hip_offset_x = result.posture.hip_center_xy[0]

@@ -123,7 +123,7 @@ def _draw_hud(
     )
     hip_dx = frame.posture.hip_center_xy[0] - calibration.hip_offset_x
 
-    cv2.rectangle(canvas_rgb, (8, 8), (485, 200), (15, 18, 24), -1)
+    cv2.rectangle(canvas_rgb, (8, 8), (485, 220), (15, 18, 24), -1)
     cv2.putText(canvas_rgb, mode_label, (16, 30), cv2.FONT_HERSHEY_SIMPLEX, 0.52, mode_color, 1, cv2.LINE_AA)
     cv2.putText(
         canvas_rgb,
@@ -145,12 +145,22 @@ def _draw_hud(
         1,
         cv2.LINE_AA,
     )
+    cv2.putText(
+        canvas_rgb,
+        f"Hombros: IZQ={frame.posture.left_shoulder_elev_deg:+4.0f} DER={frame.posture.right_shoulder_elev_deg:+4.0f}",
+        (16, 100),
+        cv2.FONT_HERSHEY_SIMPLEX,
+        0.45,
+        (130, 235, 255),
+        1,
+        cv2.LINE_AA,
+    )
     lh_txt = f"{frame.left_hand_openness:.1f}" if frame.left_hand_detected else "--"
     rh_txt = f"{frame.right_hand_openness:.1f}" if frame.right_hand_detected else "--"
     cv2.putText(
         canvas_rgb,
         f"Manos: IZQ[{lh_txt}] DER[{rh_txt}] | Cabeza P/Y/R: {head_angles[0]:+4.0f}/{head_angles[1]:+4.0f}/{head_angles[2]:+4.0f}",
-        (16, 102),
+        (16, 122),
         cv2.FONT_HERSHEY_SIMPLEX,
         0.45,
         (170, 245, 220),
@@ -163,21 +173,22 @@ def _draw_hud(
     funnel = bs.get("mouthFunnel", 0.0)
     pucker = bs.get("mouthPucker", 0.0)
     mic_str = f"{frame.mic_mouth_open:.2f}" if mic_active else "OFF"
+    occ_tag = " [MIC-ONLY]" if frame.hand_over_mouth else (" [HOLD]" if frame.hand_over_face else "")
     cv2.putText(
         canvas_rgb,
-        f"Boca: Vis={vis_jaw:.2f} Mic={mic_str} Efec={frame.mouth_open_effective:.2f} O={funnel:.2f} U={pucker:.2f}",
-        (16, 126),
+        f"Boca: Vis={vis_jaw:.2f} Mic={mic_str} Efec={frame.mouth_open_effective:.2f} O={funnel:.2f} U={pucker:.2f}{occ_tag}",
+        (16, 146),
         cv2.FONT_HERSHEY_SIMPLEX,
-        0.45,
+        0.44,
         (255, 175, 180),
         1,
         cv2.LINE_AA,
     )
 
     bar_w = int(120 * frame.mouth_open_effective)
-    cv2.rectangle(canvas_rgb, (16, 134), (136, 142), (45, 50, 60), -1)
+    cv2.rectangle(canvas_rgb, (16, 154), (136, 162), (45, 50, 60), -1)
     if bar_w > 0:
-        cv2.rectangle(canvas_rgb, (16, 134), (16 + bar_w, 142), (255, 130, 145), -1)
+        cv2.rectangle(canvas_rgb, (16, 154), (16 + bar_w, 162), (255, 130, 145), -1)
 
     blink_l = bs.get("eyeBlinkLeft", 0.0)
     blink_r = bs.get("eyeBlinkRight", 0.0)
@@ -186,7 +197,7 @@ def _draw_hud(
     cv2.putText(
         canvas_rgb,
         f"Ojos: {blink_l:.2f}/{blink_r:.2f} Mirada=({gx:+.1f},{gy:+.1f}) Cejas={brow_up:.2f}",
-        (16, 162),
+        (16, 182),
         cv2.FONT_HERSHEY_SIMPLEX,
         0.45,
         (180, 220, 255),
@@ -196,7 +207,7 @@ def _draw_hud(
     cv2.putText(
         canvas_rgb,
         "[C] Calibrar centro   [Q/ESC] Salir",
-        (16, 186),
+        (16, 206),
         cv2.FONT_HERSHEY_SIMPLEX,
         0.44,
         (150, 160, 175),

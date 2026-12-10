@@ -57,6 +57,7 @@ class TexturedQuadRenderer:
             self._texture.filter = (moderngl.LINEAR, moderngl.LINEAR)
             self._tex_size = (w, h)
 
+        self._ctx.disable(moderngl.DEPTH_TEST | moderngl.CULL_FACE)
         self._texture.write(memoryview(np.ascontiguousarray(rgb_frame)))
         self._texture.use(location=0)
         self._vao.render(moderngl.TRIANGLE_STRIP)
