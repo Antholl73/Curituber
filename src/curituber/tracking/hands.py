@@ -81,6 +81,8 @@ def _pair_assignment_cost(
     elbow_ok: bool,
     elbow_pt: np.ndarray,
     prev_pt: tuple[float, float] | None,
+    *,
+    in_cross_zone: bool = False,
 ) -> float | None:
     """Calcula costo de asignar una detección al lado izquierdo o derecho."""
     wx, wy = float(lms[0].x), float(lms[0].y)
@@ -90,26 +92,25 @@ def _pair_assignment_cost(
 
     pose_valid = pose_d2 is not None and pose_d2 <= 0.16
     prev_valid = prev_d2 is not None and prev_d2 <= 0.12
-    el_valid = el_d2 is not None and el_d2 <= 0.25
+    # El codo solo habilita alcance amplio si faltan muñeca/previa; nunca penaliza distancia al cruzar.
+    el_valid = el_d2 is not None and el_d2 <= 0.36
     if not (pose_valid or prev_valid or el_valid):
         return None
 
-    # Pose + antebrazo pesan más que prev_d2 para no dejar pegado un cruce tras un frame ruidoso.
+    pose_w, prev_w = (0.38, 0.62) if in_cross_zone else (0.68, 0.32)
     total_w = 0.0
     weighted_d2 = 0.0
     if pose_d2 is not None:
-        weighted_d2 += 0.62 * pose_d2
-        total_w += 0.62
+        weighted_d2 += pose_w * pose_d2
+        total_w += pose_w
     if prev_d2 is not None:
-        weighted_d2 += 0.24 * prev_d2
-        total_w += 0.24
-    if el_d2 is not None:
-        weighted_d2 += 0.14 * el_d2
-        total_w += 0.14
-    score = weighted_d2 / max(1e-6, total_w)
+        weighted_d2 += prev_w * prev_d2
+        total_w += prev_w
+    score = weighted_d2 / total_w if total_w > 0.0 else float(el_d2 or 0.0)
 
+    hand_penalty = 0.085 if in_cross_zone else 0.045
     if expected_side is not None and expected_side != side:
-        score += 0.045 * max(0.0, (hand_conf - 0.5) * 2.0)
+        score += hand_penalty * max(0.0, (hand_conf - 0.5) * 2.0)
     if elbow_ok:
         score += _palm_forearm_alignment_cost(lms, wx, wy, elbow_pt)
     return score
@@ -178,6 +179,19 @@ def assign_detected_hands(
         or prev_left_wrist is not None
         or prev_right_wrist is not None
     )
+    pose_cross = left_wrist_ok and right_wrist_ok and (
+        abs(float(lw[0]) - float(rw[0])) < 0.14 or float(lw[0]) < float(rw[0])
+    )
+    prev_cross = (
+        prev_left_wrist is not None
+        and prev_right_wrist is not None
+        and (
+            abs(prev_left_wrist[0] - prev_right_wrist[0]) < 0.14
+            or prev_left_wrist[0] < prev_right_wrist[0]
+        )
+    )
+    in_cross_zone = pose_cross or prev_cross
+
     if has_anchor:
         costs: dict[tuple[int, str], float] = {}
         for idx, lms in enumerate(hand_result.hand_landmarks):
@@ -187,7 +201,16 @@ def assign_detected_hands(
                 ("right", right_wrist_ok, rw, right_elbow_ok, re, prev_right_wrist),
             ):
                 cost = _pair_assignment_cost(
-                    lms, expected_side, conf, side, p_ok, p_pt, e_ok, e_pt, prv
+                    lms,
+                    expected_side,
+                    conf,
+                    side,
+                    p_ok,
+                    p_pt,
+                    e_ok,
+                    e_pt,
+                    prv,
+                    in_cross_zone=in_cross_zone,
                 )
                 if cost is not None:
                     costs[(idx, side)] = cost
@@ -268,6 +291,9 @@ class HandsOutput:
     right_image: np.ndarray
     left_openness: float
     right_openness: float
+    # True solo si la mano se vio en este frame (False = retenida por Hold o ausente).
+    left_live: bool = False
+    right_live: bool = False
 
 
 class _HandSlot:
@@ -287,6 +313,7 @@ class _HandSlot:
         self._smooth_world = np.zeros((HAND_LANDMARK_COUNT, 3), dtype=np.float32)
         self._smooth_image = np.zeros((HAND_LANDMARK_COUNT, 2), dtype=np.float32)
         self._has_valid = False
+        self.live = False
         self._last_valid_ts = -1e9
         self._last_openness = 0.0
         self._vel_xy = (0.0, 0.0)
@@ -304,6 +331,7 @@ class _HandSlot:
         self._world_filter.reset()
         self._image_filter.reset()
         self._has_valid = False
+        self.live = False
         self._last_valid_ts = -1e9
         self._last_openness = 0.0
         self._vel_xy = (0.0, 0.0)
@@ -315,6 +343,7 @@ class _HandSlot:
         idx: int | None,
         ts_s: float,
     ) -> tuple[bool, np.ndarray, np.ndarray, float]:
+        self.live = hand_result is not None and idx is not None
         if hand_result is None or idx is None:
             if self._has_valid and (ts_s - self._last_valid_ts) <= self.HOLD_WINDOW_S:
                 return True, self._smooth_world, self._smooth_image, self._last_openness
@@ -413,7 +442,9 @@ class HandTracker:
                 self._single_guard.reset()
         l_det, l_w, l_i, l_o = self._left.update(res, left_idx, ts_s)
         r_det, r_w, r_i, r_o = self._right.update(res, right_idx, ts_s)
-        return HandsOutput(l_det, r_det, l_w, l_i, r_w, r_i, l_o, r_o)
+        return HandsOutput(
+            l_det, r_det, l_w, l_i, r_w, r_i, l_o, r_o, self._left.live, self._right.live
+        )
 
     def detect(
         self,

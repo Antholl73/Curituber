@@ -19,8 +19,8 @@ def _add_capture_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--pose-model",
         choices=["lite", "full"],
-        default="lite",
-        help="Variante de PoseLandmarker (lite o full).",
+        default="full",
+        help="Variante de PoseLandmarker (full recomendado para cruces/baile, o lite).",
     )
     parser.add_argument(
         "--hands",

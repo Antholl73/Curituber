@@ -21,10 +21,12 @@ from curituber.core.topology import (
     RIGHT_WRIST,
 )
 from curituber.core.types import PostureMode, TrackingFrame
+from curituber.tracking.arm_fusion import ArmFusion
 from curituber.tracking.face import FaceOutput, FaceTracker
 from curituber.tracking.hands import HandsOutput, HandTracker
 from curituber.tracking.occlusion import OcclusionDetector, OcclusionState
 from curituber.tracking.posture import PostureAnalyzer
+from curituber.tracking.wrist_guard import PoseWristGuard
 
 
 class BodyFaceTracker:
@@ -73,6 +75,8 @@ class BodyFaceTracker:
         self._hand_tracker = HandTracker(paths["hand"]) if hands_mode != "off" else None
         self._posture = PostureAnalyzer()
         self._occlusion = OcclusionDetector()
+        self._wrist_guard = PoseWristGuard()
+        self._arm_fusion = ArmFusion()
         self._pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="curituber-track")
         self._track_hands_next = self._hand_tracker is not None and hands_mode != "off"
 
@@ -135,6 +139,7 @@ class BodyFaceTracker:
                 return True, self._smooth_world, self._smooth_image
             self._has_pose_valid = False
             self._last_pose_valid_ts = -1e9
+            self._wrist_guard.reset()
             self._visibility.fill(0.0)
             self._world_filter.reset()
             self._image_filter.reset()
@@ -152,6 +157,7 @@ class BodyFaceTracker:
             self._raw_image[i, 1] = il.y
             self._visibility[i] = float(il.visibility if il.visibility is not None else 0.0)
 
+        self._wrist_guard.apply(self._raw_image, self._raw_world, self._visibility, ts_s)
         np.copyto(self._smooth_world, self._world_filter(self._raw_world, ts_s))
         np.copyto(self._smooth_image, self._image_filter(self._raw_image, ts_s))
         self._has_pose_valid = True
@@ -211,6 +217,12 @@ class BodyFaceTracker:
             hands = self._empty_hands
         self._track_hands_next = should_hands
 
+        # Pose deja los brazos descruzados al taparse; las manos detectadas fijan dónde terminan.
+        image_aspect = float(rgb_frame.shape[1]) / float(max(1, rgb_frame.shape[0]))
+        arms = self._arm_fusion.update(
+            ts_s, pose_detected, smooth_world, smooth_image, self._visibility, hands, image_aspect
+        )
+
         if self._face_tracker is not None and raw_face is not None:
             occ = self._occlusion.update(
                 timestamp_s=ts_s,
@@ -244,9 +256,9 @@ class BodyFaceTracker:
             face_detected=face.detected,
             left_hand_detected=hands.left_detected,
             right_hand_detected=hands.right_detected,
-            pose_world=smooth_world,
-            pose_image=smooth_image,
-            pose_visibility=self._visibility,
+            pose_world=arms.world,
+            pose_image=arms.image,
+            pose_visibility=arms.visibility,
             left_hand_world=hands.left_world,
             left_hand_image=hands.left_image,
             right_hand_world=hands.right_world,
@@ -264,7 +276,7 @@ class BodyFaceTracker:
             hand_over_face=occ.hand_over_face,
             hand_over_mouth=occ.hand_over_mouth,
             face_pose_confidence=face.pose_confidence,
-            image_aspect=float(rgb_frame.shape[1]) / float(max(1, rgb_frame.shape[0])),
+            image_aspect=image_aspect,
         )
 
     def calibrate_neutral(self) -> None:
