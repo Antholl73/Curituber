@@ -7,10 +7,13 @@ import numpy as np
 
 from curituber.core.topology import (
     LEFT_ANKLE,
+    LEFT_EAR,
     LEFT_HIP,
     LEFT_KNEE,
     LEFT_SHOULDER,
+    NOSE,
     RIGHT_ANKLE,
+    RIGHT_EAR,
     RIGHT_HIP,
     RIGHT_KNEE,
     RIGHT_SHOULDER,
@@ -115,3 +118,38 @@ def test_hip_metrics_roll_sway_and_twist() -> None:
     assert math.isclose(twist, 30.0, abs_tol=1.0)
     assert sway > 0.5
     assert math.isclose(hip_xy[0], 0.60, abs_tol=1e-3)
+
+
+def test_shoulder_elevation_and_calibration() -> None:
+    analyzer = PostureAnalyzer(PostureConfig(shoulder_warmup_frames=3, shoulder_deadzone=0.03))
+    w, im, v = _make_pose(lower_visible=False)
+    im[LEFT_EAR] = [0.56, 0.20]
+    im[RIGHT_EAR] = [0.44, 0.20]
+    im[NOSE] = [0.50, 0.22]
+    im[LEFT_SHOULDER] = [0.65, 0.40]
+    im[RIGHT_SHOULDER] = [0.35, 0.40]
+
+    # Warmup de 3 frames fija la mediana neutra en 0°
+    for i in range(3):
+        st0 = analyzer.update(True, w, im, v, i * 0.033)
+        assert abs(st0.left_shoulder_elev_deg) < 1e-3
+        assert abs(st0.right_shoulder_elev_deg) < 1e-3
+
+    # Pequeña variación dentro de la zona muerta mantiene 0°
+    im[LEFT_SHOULDER, 1] = 0.395
+    st_dz = analyzer.update(True, w, im, v, 0.10)
+    assert abs(st_dz.left_shoulder_elev_deg) < 1e-3
+
+    # Subir hombro izquierdo y bajar derecho claramente sobre la zona muerta
+    im[LEFT_SHOULDER, 1] = 0.34
+    im[RIGHT_SHOULDER, 1] = 0.43
+    for i in range(5):
+        st1 = analyzer.update(True, w, im, v, 0.133 + i * 0.033)
+    assert st1.left_shoulder_elev_deg > 10.0
+    assert st1.right_shoulder_elev_deg < -4.0
+
+    # Calibrar fija postura actual como nuevo 0°
+    analyzer.calibrate_shoulders()
+    st2 = analyzer.update(True, w, im, v, 0.35)
+    assert abs(st2.left_shoulder_elev_deg) < 1e-3
+    assert abs(st2.right_shoulder_elev_deg) < 1e-3

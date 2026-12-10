@@ -6,15 +6,25 @@ from types import SimpleNamespace
 import math
 import numpy as np
 
+from curituber.assets.models import MODEL_SPECS, get_models_dir
+from curituber.capture.camera import CameraConfig, WebcamCapture, _decode_bgr_rgb
 from curituber.core.topology import (
     BLENDSHAPE_KEYS,
     FACE_LANDMARK_COUNT,
+    LEFT_ELBOW,
     LEFT_WRIST,
+    RIGHT_ELBOW,
     RIGHT_WRIST,
 )
 from curituber.core.types import PostureMode
 from curituber.tracking.face import estimate_gaze_xy, rotation_matrix_to_euler_deg
-from curituber.tracking.hands import assign_detected_hands, estimate_hand_openness
+from curituber.tracking.hands import (
+    HandTracker,
+    _HandSlot,
+    _SingleHandGuard,
+    assign_detected_hands,
+    estimate_hand_openness,
+)
 from curituber.tracking.pipeline import BodyFaceTracker
 
 
@@ -48,6 +58,29 @@ def test_hand_openness_and_wrist_assignment() -> None:
     l_idx, r_idx = assign_detected_hands(fake_res, True, pose_img, pose_vis)
     assert l_idx == 1
     assert r_idx == 0
+
+    # Si solo se ve una muñeca (ej. saludando sentado), debe emparejarla sin invertirla
+    pose_vis[RIGHT_WRIST] = 0.0
+    one_hand_res = SimpleNamespace(
+        hand_landmarks=[[SimpleNamespace(x=0.78, y=0.52)]],
+        handedness=[[SimpleNamespace(category_name="Left")]],
+    )
+    l_only, r_only = assign_detected_hands(one_hand_res, True, pose_img, pose_vis)
+    assert l_only == 0
+    assert r_only is None
+
+    # Sin muñecas visibles: decide la lateralidad de HandLandmarker ("Left" -> left_idx)
+    pose_vis[LEFT_WRIST] = 0.0
+    fallback_res = SimpleNamespace(
+        hand_landmarks=[[SimpleNamespace(x=0.75, y=0.5)], [SimpleNamespace(x=0.25, y=0.5)]],
+        handedness=[
+            [SimpleNamespace(category_name="Left")],
+            [SimpleNamespace(category_name="Right")],
+        ],
+    )
+    l_fb, r_fb = assign_detected_hands(fallback_res, False, pose_img, pose_vis)
+    assert l_fb == 0
+    assert r_fb == 1
 
 
 def test_face_euler_and_gaze_helpers() -> None:
@@ -110,3 +143,258 @@ def test_tracker_smoke_on_blank_frame() -> None:
         assert res.posture.mode == PostureMode.NONE
         assert math.isclose(res.mic_mouth_open, 0.65, abs_tol=1e-4)
         assert math.isclose(res.mouth_open_effective, 0.65, abs_tol=1e-4)
+
+
+def test_hand_hold_and_clap_continuity() -> None:
+    # 1) Durante un aplauso en el centro las muñecas de Pose casi colisionan:
+    # la continuidad temporal + lateralidad evita invertir izquierda y derecha.
+    pose_img = np.zeros((33, 2), dtype=np.float32)
+    pose_vis = np.zeros((33,), dtype=np.float32)
+    pose_img[LEFT_WRIST] = [0.505, 0.50]
+    pose_img[RIGHT_WRIST] = [0.495, 0.50]
+    pose_vis[LEFT_WRIST] = 0.85
+    pose_vis[RIGHT_WRIST] = 0.85
+
+    clap_res = SimpleNamespace(
+        hand_landmarks=[
+            [SimpleNamespace(x=0.51, y=0.50)],  # Detección 0 derecha en imagen -> left_idx
+            [SimpleNamespace(x=0.49, y=0.50)],  # Detección 1 izquierda en imagen -> right_idx
+        ],
+        handedness=[
+            [SimpleNamespace(category_name="Left")],
+            [SimpleNamespace(category_name="Right")],
+        ],
+    )
+    l_idx, r_idx = assign_detected_hands(
+        clap_res,
+        True,
+        pose_img,
+        pose_vis,
+        prev_left_wrist=(0.56, 0.50),
+        prev_right_wrist=(0.44, 0.50),
+    )
+    assert l_idx == 0
+    assert r_idx == 1
+
+    # 2) Si una mano se pierde <= 0.22s por blur de movimiento rápido, _HandSlot la retiene.
+    slot = _HandSlot()
+    hand_lms = [SimpleNamespace(x=0.55, y=0.45, z=0.0) for _ in range(21)]
+    hand_lms[9] = SimpleNamespace(x=0.55, y=0.35, z=0.0)
+    res_ok = SimpleNamespace(hand_landmarks=[hand_lms], hand_world_landmarks=[hand_lms])
+
+    det1, _, _, _ = slot.update(res_ok, 0, ts_s=1.00)
+    assert det1 is True
+    det_hold, _, img_hold, _ = slot.update(res_ok, None, ts_s=1.10)
+    assert det_hold is True
+    assert abs(float(img_hold[0, 0]) - 0.55) < 1e-4
+
+    # Tras > 0.22s sin detección se limpia normalmente.
+    det_lost, _, _, _ = slot.update(res_ok, None, ts_s=1.35)
+    assert det_lost is False
+
+
+def test_camera_decode_and_async_reader(monkeypatch) -> None:
+    src = np.zeros((16, 24, 3), dtype=np.uint8)
+    src[0, 0] = [10, 20, 200]  # BGR -> en espejo queda en esquina superior derecha RGB=[200, 20, 10]
+    bgr, buf_bgr, buf_rgb = _decode_bgr_rgb(src, mirror=True, bgr_buf=None, rgb_buf=None)
+    assert bgr is buf_bgr
+    assert tuple(buf_rgb[0, -1]) == (200, 20, 10)
+
+    class _FakeCap:
+        def __init__(self, frames_limit: int = 3) -> None:
+            self.n = 0
+            self.limit = frames_limit
+
+        def isOpened(self) -> bool:
+            return True
+
+        def set(self, *_: object) -> bool:
+            return True
+
+        def get(self, prop: int) -> float:
+            if prop == 3:
+                return 24.0
+            if prop == 4:
+                return 16.0
+            return 30.0
+
+        def read(self):
+            if self.n >= self.limit:
+                return False, None
+            self.n += 1
+            frame = np.full((16, 24, 3), self.n, dtype=np.uint8)
+            return True, frame
+
+        def release(self) -> None:
+            return None
+
+    import curituber.capture.camera as cam_mod
+
+    monkeypatch.setattr(cam_mod.cv2, "VideoCapture", lambda *args, **kwargs: _FakeCap(3))
+    with WebcamCapture(CameraConfig(width=24, height=16, lock_framerate=False, async_capture=True)) as cam:
+        pair = cam.read_rgb()
+        assert pair is not None
+        assert pair[1].shape == (16, 24, 3)
+
+
+def test_hand_crossing_anatomy_velocity_and_optimal_2x2() -> None:
+    def _make_hand_lms(wx: float, wy: float, px: float, py: float) -> list:
+        pts = [SimpleNamespace(x=wx, y=wy, z=0.0) for _ in range(21)]
+        pts[9] = SimpleNamespace(x=px, y=py, z=0.0)
+        return pts
+
+    # Caso 1: Brazos cruzados frente al pecho:
+    # Codo izquierdo (0.72, 0.62) manda la palma hacia derecha de pantalla/izquierda del usuario (x: 0.44, dedos a 0.36)
+    # Codo derecho (0.28, 0.62) manda la palma hacia el lado opuesto (x: 0.56, dedos a 0.64)
+    # Aunque las muñecas Pose estén colapsadas en el centro y MediaPipe dude en handedness (score=0.52),
+    # la alineación codo->muñeca->palma + costo global 2x2 debe emparejar sin invertir.
+    pose_img = np.zeros((33, 2), dtype=np.float32)
+    pose_vis = np.zeros((33,), dtype=np.float32)
+    pose_img[LEFT_ELBOW] = [0.72, 0.62]
+    pose_img[RIGHT_ELBOW] = [0.28, 0.62]
+    pose_img[LEFT_WRIST] = [0.50, 0.50]  # Muñecas Pose colisionadas e invertidas levemente
+    pose_img[RIGHT_WRIST] = [0.50, 0.50]
+    pose_vis[LEFT_ELBOW] = 0.9
+    pose_vis[RIGHT_ELBOW] = 0.9
+    pose_vis[LEFT_WRIST] = 0.8
+    pose_vis[RIGHT_WRIST] = 0.8
+
+    crossed_res = SimpleNamespace(
+        hand_landmarks=[
+            _make_hand_lms(0.56, 0.50, 0.64, 0.44),  # Viene del codo derecho (0.28 -> 0.56 -> 0.64)
+            _make_hand_lms(0.44, 0.50, 0.36, 0.44),  # Viene del codo izquierdo (0.72 -> 0.44 -> 0.36)
+        ],
+        handedness=[
+            [SimpleNamespace(category_name="Left", score=0.52)],  # Etiqueta ruidosa/invertida
+            [SimpleNamespace(category_name="Right", score=0.52)],
+        ],
+    )
+    l_idx, r_idx = assign_detected_hands(
+        crossed_res,
+        True,
+        pose_img,
+        pose_vis,
+        prev_left_wrist=(0.50, 0.50),
+        prev_right_wrist=(0.50, 0.50),
+    )
+    assert l_idx == 1
+    assert r_idx == 0
+
+    # Caso 2: Predicción de trayectoria por velocidad en _HandSlot durante un cruce
+    slot = _HandSlot()
+    lms_a = _make_hand_lms(0.60, 0.50, 0.55, 0.42)
+    lms_b = _make_hand_lms(0.54, 0.50, 0.49, 0.42)
+    slot.update(SimpleNamespace(hand_landmarks=[lms_a], hand_world_landmarks=[lms_a]), 0, ts_s=1.00)
+    _, _, smooth_b, _ = slot.update(
+        SimpleNamespace(hand_landmarks=[lms_b], hand_world_landmarks=[lms_b]), 0, ts_s=1.033
+    )
+    pred_x, _ = slot.predict_wrist_xy(1.066) or (1.0, 1.0)
+    assert pred_x < float(smooth_b[0, 0]) - 0.008  # Proyecta el cruce hacia -X respecto a smooth_b
+
+    # Caso 3: Recuperación si prev_wrist quedó temporalmente del lado contrario: Pose+anatomía+handedness deshacen el swap
+    pose_img[LEFT_WRIST] = [0.68, 0.52]
+    pose_img[RIGHT_WRIST] = [0.32, 0.52]
+    separated_res = SimpleNamespace(
+        hand_landmarks=[
+            _make_hand_lms(0.67, 0.51, 0.65, 0.41),
+            _make_hand_lms(0.33, 0.51, 0.35, 0.41),
+        ],
+        handedness=[
+            [SimpleNamespace(category_name="Left", score=0.95)],
+            [SimpleNamespace(category_name="Right", score=0.95)],
+        ],
+    )
+    l_rec, r_rec = assign_detected_hands(
+        separated_res,
+        True,
+        pose_img,
+        pose_vis,
+        prev_left_wrist=(0.48, 0.50),
+        prev_right_wrist=(0.52, 0.50),
+    )
+    assert l_rec == 0
+    assert r_rec == 1
+
+
+def _hand_lms(wx: float, wy: float, px: float, py: float) -> list:
+    """Mano sintética: muñeca en (wx, wy) y nudillo medio en (px, py)."""
+    pts = [SimpleNamespace(x=wx, y=wy, z=0.0) for _ in range(21)]
+    pts[9] = SimpleNamespace(x=px, y=py, z=0.0)
+    return pts
+
+
+def test_crossed_hands_close_together_keep_their_side() -> None:
+    # Regresión: la etiqueta de MediaPipe >= 1.3 es anatómica (igual que Pose). Leída al revés,
+    # pesaba más que la posición y cambiaba las manos en cuanto se acercaban o cruzaban.
+    pose_img = np.zeros((33, 2), dtype=np.float32)
+    pose_vis = np.full((33,), 0.9, dtype=np.float32)
+    pose_img[LEFT_ELBOW] = [0.66, 0.64]
+    pose_img[RIGHT_ELBOW] = [0.34, 0.64]
+    pose_img[LEFT_WRIST] = [0.43, 0.54]  # Brazos cruzados: la izquierda queda a la izquierda
+    pose_img[RIGHT_WRIST] = [0.57, 0.58]
+
+    # Dedos hacia arriba: la orientación de la palma no delata de qué brazo viene cada mano.
+    left_lms = _hand_lms(0.43, 0.54, 0.43, 0.46)
+    right_lms = _hand_lms(0.57, 0.58, 0.57, 0.50)
+    left_label = [SimpleNamespace(category_name="Left", score=0.97)]
+    right_label = [SimpleNamespace(category_name="Right", score=0.97)]
+
+    for prev_l, prev_r in ((None, None), ((0.43, 0.54), (0.57, 0.58))):
+        # El orden en que MediaPipe entrega las manos no debe influir.
+        for lms, labels, expected in (
+            ([left_lms, right_lms], [left_label, right_label], (0, 1)),
+            ([right_lms, left_lms], [right_label, left_label], (1, 0)),
+        ):
+            res = SimpleNamespace(hand_landmarks=lms, handedness=labels)
+            assert (
+                assign_detected_hands(
+                    res, True, pose_img, pose_vis, prev_left_wrist=prev_l, prev_right_wrist=prev_r
+                )
+                == expected
+            )
+
+
+def test_single_hand_crossing_near_other_elbow_keeps_side() -> None:
+    # La mano izquierda cruza y pasa junto al codo derecho mientras la muñeca derecha está oculta.
+    tracker = HandTracker(get_models_dir() / MODEL_SPECS["hand"].filename)
+    try:
+        pose_img = np.zeros((33, 2), dtype=np.float32)
+        pose_vis = np.full((33,), 0.9, dtype=np.float32)
+        pose_vis[RIGHT_WRIST] = 0.1
+        pose_img[RIGHT_ELBOW] = [0.30, 0.52]
+
+        n = 20
+        for k in range(n + 10):
+            x = 0.70 - 0.42 * min(1.0, k / n)
+            pose_img[LEFT_WRIST] = [x, 0.50]
+            pose_img[LEFT_ELBOW] = [x + 0.22, 0.62]
+            lms = _hand_lms(x, 0.50, x - 0.08, 0.46)
+            # Un frame suelto de lateralidad equivocada justo al pasar junto al otro codo.
+            label = "Right" if k == n else "Left"
+            res = SimpleNamespace(
+                hand_landmarks=[lms],
+                hand_world_landmarks=[lms],
+                handedness=[[SimpleNamespace(category_name=label, score=0.95)]],
+            )
+            out = tracker.stabilize(res, 1.0 + k / 30.0, True, pose_img, pose_vis)
+            assert out.left_detected is True
+            assert out.right_detected is False
+    finally:
+        tracker.close()
+
+
+def test_single_hand_guard_confirms_sustained_side_change() -> None:
+    guard = _SingleHandGuard()
+    prev_l, prev_r = (0.30, 0.50), None
+
+    # Un cambio aislado se ignora y no se acumula con el siguiente.
+    assert guard.resolve((0.30, 0.50), (None, 0), prev_l, prev_r) == (0, None)
+    assert guard.resolve((0.30, 0.50), (0, None), prev_l, prev_r) == (0, None)
+
+    # Solo se acepta al repetirse CONFIRM_FRAMES veces seguidas.
+    for _ in range(_SingleHandGuard.CONFIRM_FRAMES - 1):
+        assert guard.resolve((0.30, 0.50), (None, 0), prev_l, prev_r) == (0, None)
+    assert guard.resolve((0.30, 0.50), (None, 0), prev_l, prev_r) == (None, 0)
+
+    # Una mano lejos de la trayectoria previa es otra mano: se respeta de inmediato.
+    assert guard.resolve((0.80, 0.50), (None, 0), prev_l, prev_r) == (None, 0)
