@@ -279,6 +279,78 @@ def test_finger_splay_separates_v_sign_and_foreshortened_curl_closes_fist() -> N
     assert poses["Ring"][0] > 0.70 and poses["Ring"][1] > 0.70  # Cierre completo pese al escorzo Z
 
 
+def test_closed_fist_curls_fanned_fingers_parallel_and_wraps_thumb() -> None:
+    from curituber.retarget.skeleton import CANONICAL_BONES, DEFAULT_REST_DIRS, extract_finger_rest_dirs
+
+    # Simular un avatar cuya mano de referencia tenía los dedos muy abiertos en abanico.
+    rest_t = np.zeros((len(CANONICAL_BONES), 3), dtype=np.float32)
+    idx = {name: i for i, name in enumerate(CANONICAL_BONES)}
+    rest_t[idx["leftIndexTip"]] = [math.cos(math.radians(24.0)), 0.0, math.sin(math.radians(24.0))]
+    rest_t[idx["leftMiddleTip"]] = [1.0, 0.0, 0.0]
+    rest_t[idx["leftRingTip"]] = [math.cos(math.radians(-12.0)), 0.0, math.sin(math.radians(-12.0))]
+    rest_t[idx["leftPinkyTip"]] = [math.cos(math.radians(-26.0)), 0.0, math.sin(math.radians(-26.0))]
+    rest_t[idx["leftThumbTip"]] = [0.60, -0.05, 0.80]
+    finger_dirs = extract_finger_rest_dirs(list(CANONICAL_BONES), rest_t)
+    rt = HumanoidRetargeter(rest_dirs={**DEFAULT_REST_DIRS, **finger_dirs})
+
+    # Puño cerrado mirando a cámara (puntas pegadas a la palma superior, poco Z).
+    fist = np.zeros((21, 3), dtype=np.float32)
+    fist[0] = [0.0, 0.0, 0.0]
+    for bx, (m, p, d, t) in (
+        (-0.030, (5, 6, 7, 8)),
+        (0.000, (9, 10, 11, 12)),
+        (0.025, (13, 14, 15, 16)),
+        (0.045, (17, 18, 19, 20)),
+    ):
+        fist[m] = [bx, -0.085, 0.0]
+        fist[p] = [bx, -0.095, -0.025]
+        fist[d] = [bx, -0.075, -0.025]
+        fist[t] = [bx, -0.060, -0.005]
+    # Pulgar cruzando por delante de índice/medio hacia el meñique.
+    fist[1], fist[2] = [-0.030, -0.025, 0.0], [-0.040, -0.055, -0.010]
+    fist[3], fist[4] = [-0.010, -0.072, -0.035], [0.020, -0.075, -0.030]
+
+    tf = _make_tracking_frame(raise_left_arm=True)
+    tf.left_hand_detected = True
+    tf.left_hand_world = fist
+    tf.left_hand_openness = 0.0
+    pose = rt.solve(tf)
+
+    # Al cerrar el puño, índice y meñique deben doblarse hacia atrás (-X) y converger paralelos en Z.
+    for fname in ("Index", "Middle", "Ring", "Pinky"):
+        v0 = finger_dirs[f"left{fname}"]
+        q_mcp = pose.local_rotations[f"left{fname}"]
+        q_tot = quat_mul(q_mcp, pose.local_rotations[f"left{fname}Tip"])
+        prox_dir = quat_rotate_vec(q_mcp, v0)
+        tip_dir = quat_rotate_vec(q_tot, v0)
+        assert float(prox_dir[1]) < -0.85  # Falange proximal apunta hacia abajo (-Y)
+        assert float(tip_dir[0]) < -0.60  # Punta se recoge hacia atrás dentro del puño (-X)
+        assert abs(float(tip_dir[2])) < 0.15  # Convergencia: sin abrirse lateralmente
+
+    # Pulgar desciende (-Y) y cruza desde +Z hacia los dedos cerrados.
+    t0 = finger_dirs["leftThumb"]
+    q_t = quat_mul(pose.local_rotations["leftThumb"], pose.local_rotations["leftThumbTip"])
+    t_dir = quat_rotate_vec(q_t, t0)
+    assert float(t_dir[1]) < -0.30
+    assert float(t_dir[2]) < 0.25  # Ya no apunta recto hacia fuera en +Z (0.80 -> <0.25)
+
+    # Mano abierta relajada: el pulgar NO debe meterse hacia dentro en reposo.
+    open_h = np.zeros((21, 3), dtype=np.float32)
+    open_h[0] = [0.0, 0.0, 0.0]
+    for bx, chain in ((-0.03, (5, 6, 7, 8)), (0.0, (9, 10, 11, 12)), (0.025, (13, 14, 15, 16)), (0.045, (17, 18, 19, 20))):
+        for k, i in enumerate(chain, start=1):
+            open_h[i] = [bx, -0.04 * k, 0.0]
+    open_h[1], open_h[2], open_h[3], open_h[4] = [-0.03, -0.025, 0.0], [-0.05, -0.05, 0.0], [-0.062, -0.075, 0.0], [-0.072, -0.098, 0.0]
+    tf_open = _make_tracking_frame(raise_left_arm=True)
+    tf_open.left_hand_detected = True
+    tf_open.left_hand_world = open_h
+    tf_open.left_hand_openness = 1.0
+    pose_open = HumanoidRetargeter(rest_dirs={**DEFAULT_REST_DIRS, **finger_dirs}).solve(tf_open)
+    q_to = pose_open.local_rotations["leftThumb"]
+    thumb_rest_deg = 2.0 * math.degrees(math.acos(min(1.0, abs(float(q_to[3])))))
+    assert thumb_rest_deg < 12.0
+
+
 def test_clavicle_elevation_lifts_shoulders() -> None:
     retargeter = HumanoidRetargeter()
     tf = _make_tracking_frame()

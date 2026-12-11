@@ -250,3 +250,22 @@ def resolve_bone_name(raw_name: str) -> str | None:
     """Normaliza nombres de huesos Mixamo/VRM/estándar al nombre canónico."""
     cleaned = "".join(ch for ch in raw_name.lower() if ch.isalnum())
     return _ALIASES.get(cleaned)
+
+
+def extract_finger_rest_dirs(
+    canonical_names: list[str | None],
+    rest_translations: np.ndarray,
+) -> dict[str, np.ndarray]:
+    """Extrae la dirección unitaria en reposo de cada dedo desde `rest_translations` del .glb."""
+    by_name = {name: i for i, name in enumerate(canonical_names) if name is not None}
+    out: dict[str, np.ndarray] = {}
+    for side in ("left", "right"):
+        for fname in FINGER_NAMES:
+            tip_idx = by_name.get(f"{side}{fname}Tip")
+            if tip_idx is None:
+                continue
+            vec = np.asarray(rest_translations[tip_idx], dtype=np.float32)
+            norm = float(np.linalg.norm(vec))
+            if norm > 1e-4:
+                out[f"{side}{fname}"] = (vec / norm).astype(np.float32)
+    return out

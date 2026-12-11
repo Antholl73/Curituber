@@ -192,14 +192,14 @@ def estimate_finger_poses(hand_world: np.ndarray) -> dict[str, tuple[float, floa
             + float(np.linalg.norm(p_tip - p_dip))
         )
         chord_ratio = float(np.linalg.norm(p_tip - p_mcp)) / max(1e-4, seg_len)
-        chord_curl = float(np.clip((0.92 - chord_ratio) / 0.42, 0.0, 1.0))
+        chord_curl = float(np.clip((0.90 - chord_ratio) / 0.38, 0.0, 1.0))
         wrist_ratio = float(np.linalg.norm(p_tip - wrist)) / palm_size
-        wrist_curl = float(np.clip((1.62 - wrist_ratio) / 0.62, 0.0, 1.0))
+        wrist_curl = float(np.clip((1.60 - wrist_ratio) / 0.50, 0.0, 1.0))
 
         mcp_ang_curl = float(np.clip((bend_mcp - 12.0) / 72.0, 0.0, 1.0))
         pip_ang_curl = float(np.clip((0.65 * bend_pip + 0.35 * bend_dip - 12.0) / 76.0, 0.0, 1.0))
-        prox_curl = max(mcp_ang_curl, 0.80 * chord_curl, 0.85 * wrist_curl)
-        dist_curl = max(pip_ang_curl, chord_curl)
+        prox_curl = max(mcp_ang_curl, 0.92 * chord_curl, 0.95 * wrist_curl)
+        dist_curl = max(pip_ang_curl, chord_curl, 0.92 * wrist_curl)
 
         splay_deg = 0.0
         if has_plane:
@@ -218,9 +218,9 @@ def estimate_finger_poses(hand_world: np.ndarray) -> dict[str, tuple[float, floa
     base_bend = float(np.clip((_bend_angle_deg(p_cmc, p_mcp, p_ip) - 14.0) / 56.0, 0.0, 1.0))
     tip_bend = float(np.clip((_bend_angle_deg(p_mcp, p_ip, p_tip) - 14.0) / 62.0, 0.0, 1.0))
     reach_pinky = float(np.linalg.norm(p_tip - hand_world[17])) / palm_size
-    opp_curl = float(np.clip((1.30 - reach_pinky) / 0.65, 0.0, 1.0))
-    thumb_prox = float(np.clip(max(0.50 * base_bend + 0.50 * opp_curl, 0.90 * opp_curl), 0.0, 1.0))
-    thumb_dist = float(np.clip(max(tip_bend, 0.70 * opp_curl), 0.0, 1.0))
+    opp_curl = float(np.clip((1.12 - reach_pinky) / 0.48, 0.0, 1.0))
+    thumb_prox = float(np.clip(max(0.50 * base_bend + 0.50 * opp_curl, 0.95 * opp_curl), 0.0, 1.0))
+    thumb_dist = float(np.clip(max(tip_bend, 0.80 * opp_curl), 0.0, 1.0))
 
     thumb_splay = 0.0
     if has_plane:

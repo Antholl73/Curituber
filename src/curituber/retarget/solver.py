@@ -338,7 +338,7 @@ class HumanoidRetargeter:
     ) -> None:
         vis = frame.pose_visibility
         clav_k, upper_k, lower_k = f"{side}Shoulder", f"{side}UpperArm", f"{side}LowerArm"
-        hand_k, fingers_k = f"{side}Hand", f"{side}Fingers"
+        hand_k = f"{side}Hand"
 
         clav_sign = 1.0 if side == "left" else -1.0
         clav_rot = quat_from_axis_angle(
@@ -429,39 +429,67 @@ class HumanoidRetargeter:
             )
             rotations[lower_k] = quat_normalize(quat_mul(l_rot, fa_twist))
             rotations[hand_k] = hand_rem
-            curl_deg = (1.0 - float(openness)) * 70.0
-            sign = -1.0 if side == "left" else 1.0
-            rotations[fingers_k] = quat_from_axis_angle(
-                self._axis_z, sign * math.radians(curl_deg)
+            self._solve_fingers(side, hand_w, openness, together_t, rotations)
+
+    def _finger_rest_xz(self, side: str, fname: str) -> np.ndarray:
+        """Dirección unitaria XZ de reposo del dedo (desde el .glb o estándar si no viene)."""
+        sign_x = 1.0 if side == "left" else -1.0
+        raw = self._rest_dirs.get(f"{side}{fname}")
+        if raw is not None:
+            v = normalize(np.array([float(raw[0]), 0.0, float(raw[2])], dtype=np.float32))
+            if float(np.linalg.norm(v)) > 1e-4:
+                return v
+        if fname == "Thumb":
+            return normalize(np.array([sign_x * 0.72, 0.0, 0.69], dtype=np.float32))
+        return np.array([sign_x, 0.0, 0.0], dtype=np.float32)
+
+    def _solve_fingers(
+        self,
+        side: str,
+        hand_w: np.ndarray,
+        openness: float,
+        together_t: float,
+        rotations: dict[str, np.ndarray],
+    ) -> None:
+        """Resuelve puño completo, convergencia de dedos y oposición del pulgar sobre su eje real."""
+        sign_x = 1.0 if side == "left" else -1.0
+        sign = -sign_x  # -1 izq, +1 der
+        curl_deg = (1.0 - float(openness)) * 70.0
+        rotations[f"{side}Fingers"] = quat_from_axis_angle(
+            self._axis_z, sign * math.radians(curl_deg)
+        )
+        f_poses = estimate_finger_poses(hand_w)
+        relax = 1.0 - together_t if together_t > 0.01 and openness >= 0.40 else 1.0
+
+        for fname in ("Index", "Middle", "Ring", "Pinky"):
+            prox, dist, splay_deg = f_poses[fname]
+            v_xz = self._finger_rest_xz(side, fname)
+            flex_axis = normalize(np.cross(self._axis_y, v_xz))
+            fan_rad = float(
+                np.clip(math.atan2(float(v_xz[2]), max(1e-4, sign_x * float(v_xz[0]))), -0.60, 0.60)
             )
-            f_poses = estimate_finger_poses(hand_w)
-            relax = 1.0 - together_t if together_t > 0.01 and openness >= 0.40 else 1.0
-            for fname in ("Index", "Middle", "Ring", "Pinky"):
-                prox, dist, splay_deg = f_poses[fname]
-                q_flex = quat_from_axis_angle(
-                    self._axis_z, sign * math.radians(prox * relax * 78.0)
-                )
-                q_splay = quat_from_axis_angle(
-                    self._axis_y, sign * math.radians(splay_deg * relax)
-                )
-                rotations[f"{side}{fname}"] = quat_normalize(quat_mul(q_splay, q_flex))
-                rotations[f"{side}{fname}Tip"] = quat_from_axis_angle(
-                    self._axis_z, sign * math.radians(dist * relax * 92.0)
-                )
-            t_prox, t_dist, t_splay = f_poses["Thumb"]
-            thumb_axis = (
-                normalize(np.array([0.70, 0.35, -0.60], dtype=np.float32))
-                if side == "left"
-                else normalize(np.array([0.70, -0.35, 0.60], dtype=np.float32))
+            converge = min(1.0, prox * 1.15) * relax
+            yaw_rad = sign * (math.radians(splay_deg * relax) - fan_rad * converge)
+            q_flex = quat_from_axis_angle(flex_axis, math.radians(prox * relax * 94.0))
+            q_yaw = quat_from_axis_angle(self._axis_y, yaw_rad)
+            rotations[f"{side}{fname}"] = quat_normalize(quat_mul(q_yaw, q_flex))
+            rotations[f"{side}{fname}Tip"] = quat_from_axis_angle(
+                flex_axis, math.radians(dist * relax * 114.0)
             )
-            q_t_opp = quat_from_axis_angle(thumb_axis, math.radians(t_prox * relax * 65.0))
-            q_t_splay = quat_from_axis_angle(
-                self._axis_y, sign * math.radians(t_splay * relax)
-            )
-            rotations[f"{side}Thumb"] = quat_normalize(quat_mul(q_t_splay, q_t_opp))
-            rotations[f"{side}ThumbTip"] = quat_from_axis_angle(
-                thumb_axis, math.radians(t_dist * relax * 75.0)
-            )
+
+        t_prox, t_dist, t_splay = f_poses["Thumb"]
+        t_xz = self._finger_rest_xz(side, "Thumb")
+        flex_axis_t = normalize(np.cross(self._axis_y, t_xz))
+        sign_opp = sign_x  # +1 izq, -1 der: gira el pulgar desde +Z hacia los dedos cerrados
+        q_drop = quat_from_axis_angle(flex_axis_t, math.radians(t_prox * relax * 38.0))
+        q_yaw_t = quat_from_axis_angle(
+            self._axis_y, sign_opp * math.radians(t_prox * relax * 42.0 - t_splay * relax)
+        )
+        rotations[f"{side}Thumb"] = quat_normalize(quat_mul(q_yaw_t, q_drop))
+        tip_axis = normalize(0.50 * flex_axis_t + 0.86 * (sign_opp * self._axis_y))
+        rotations[f"{side}ThumbTip"] = quat_from_axis_angle(
+            tip_axis, math.radians(t_dist * relax * 64.0)
+        )
 
     def solve(
         self,

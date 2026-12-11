@@ -19,6 +19,7 @@ from curituber.render.glb_loader import load_glb_avatar
 from curituber.render.overlay import draw_tracking_overlay
 from curituber.render.video_quad import TexturedQuadRenderer
 from curituber.render.window import GlfwWindow
+from curituber.retarget.skeleton import DEFAULT_REST_DIRS, extract_finger_rest_dirs
 from curituber.retarget.solver import HumanoidRetargeter
 from curituber.tracking.pipeline import BodyFaceTracker
 
@@ -75,7 +76,8 @@ def run_avatar_loop(
     else:
         resolved_glb = ensure_default_mannequin()
     asset = load_glb_avatar(resolved_glb)
-    retargeter = HumanoidRetargeter()
+    finger_dirs = extract_finger_rest_dirs(asset.canonical_names, asset.rest_translations)
+    retargeter = HumanoidRetargeter(rest_dirs={**DEFAULT_REST_DIRS, **finger_dirs})
 
     cam_cfg = CameraConfig(
         device=device,
