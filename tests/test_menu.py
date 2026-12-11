@@ -168,6 +168,44 @@ def test_terminal_menu_import_edit_delete_configure_and_run(
     assert any("aviso simulado" in line for line in lines)
 
 
+def test_menu_arrow_navigation_boxes_and_ai_prompt_copy(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from curituber.app.ai_prompts import AI_SHEET_PROMPTS
+    from curituber.app.tui import TerminalUI, visible_width
+
+    # 1) Los recuadros Unicode mantienen exactamente el mismo ancho visible en todas las filas.
+    ui = TerminalUI(input_fn=lambda _: "", output_fn=lambda _: None)
+    box = ui.render_box("Título", ["Fila corta", "---", "Fila muy larga " * 8], width=64, footer="Pie")
+    assert all(visible_width(line) == 64 for line in box)
+
+    # 2) Navegación real con flechas:
+    #    - 5x DOWN -> Configurar (índice 5), ENTER -> RIGHT cambia fondo (transparent->green), ESC vuelve
+    #    - 2x DOWN -> Prompt para IA (índice 7), ENTER -> DOWN (prompt español), ENTER copia, ESC vuelve
+    #    - ESC sale del menú
+    copied: list[str] = []
+    monkeypatch.setattr(menu_mod, "copy_to_clipboard", lambda txt: (copied.append(txt) or True, "wl-copy"))
+
+    keys = iter([
+        "DOWN", "DOWN", "DOWN", "DOWN", "DOWN", "ENTER",
+        "RIGHT", "ESC",
+        "DOWN", "DOWN", "ENTER",
+        "DOWN", "ENTER", "ESC",
+        "ESC",
+    ])
+    lines: list[str] = []
+    menu = TerminalMenu(
+        cache_dir=tmp_path / "cache",
+        output_fn=lines.append,
+        key_fn=lambda: next(keys),
+    )
+    assert menu.run() == 0
+    assert menu.settings.bg_mode == "green"
+    assert copied == [AI_SHEET_PROMPTS[1].text]
+    assert any("Prompt copiado al portapapeles (wl-copy)" in line for line in lines)
+    assert any("╭─" in line for line in lines)
+
+
 def test_menu_stays_lightweight_without_loading_heavy_backends() -> None:
     import subprocess
     import sys

@@ -1,0 +1,381 @@
+"""Componentes TUI ligeros (solo stdlib) con recuadros Unicode, flechas y portapapeles."""
+
+from __future__ import annotations
+
+import base64
+from collections.abc import Callable
+from dataclasses import dataclass
+import os
+import re
+import select
+import shutil
+import subprocess
+import sys
+import textwrap
+import unicodedata
+
+try:
+    import termios
+    import tty
+except ImportError:  # pragma: no cover
+    termios = None  # type: ignore[assignment]
+    tty = None  # type: ignore[assignment]
+
+_ANSI_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
+_RST = "\x1b[0m"
+_BOLD = "\x1b[1m"
+_DIM = "\x1b[2m"
+_CYAN = "\x1b[36m"
+_BCYAN = "\x1b[1;96m"
+_GREEN = "\x1b[1;32m"
+_YELLOW = "\x1b[1;33m"
+_RED = "\x1b[1;31m"
+_SEL = "\x1b[7;1;36m"
+
+
+@dataclass(frozen=True)
+class MenuItem:
+    """Opción navegable con flechas y opcionalmente accesible por tecla rápida."""
+
+    value: str
+    label: str
+    key: str | None = None
+    hint: str = ""
+
+
+def visible_width(text: str) -> int:
+    """Ancho real en columnas de terminal, ignorando códigos ANSI y contando caracteres anchos."""
+    clean = _ANSI_RE.sub("", text)
+    width = 0
+    for ch in clean:
+        if unicodedata.combining(ch):
+            continue
+        width += 2 if unicodedata.east_asian_width(ch) in ("W", "F") else 1
+    return width
+
+
+def truncate_ansi(text: str, max_width: int) -> str:
+    """Recorta `text` a `max_width` columnas preservando sufijo `…` si excede."""
+    if visible_width(text) <= max_width:
+        return text
+    plain = _ANSI_RE.sub("", text)
+    out: list[str] = []
+    used = 0
+    limit = max(1, max_width - 1)
+    for ch in plain:
+        cw = 0 if unicodedata.combining(ch) else (2 if unicodedata.east_asian_width(ch) in ("W", "F") else 1)
+        if used + cw > limit:
+            break
+        out.append(ch)
+        used += cw
+    return "".join(out) + "…"
+
+
+def pad_line(text: str, width: int) -> str:
+    """Ajusta `text` exactamente a `width` columnas visibles."""
+    fitted = truncate_ansi(text, width)
+    gap = max(0, width - visible_width(fitted))
+    return fitted + (" " * gap)
+
+
+def wrap_lines(text: str, width: int) -> list[str]:
+    """Envuelve párrafos largos respetando saltos de línea para encajar dentro de un recuadro."""
+    out: list[str] = []
+    for para in text.splitlines():
+        if not para.strip():
+            out.append("")
+        else:
+            out.extend(textwrap.wrap(para, width=max(20, width), break_long_words=False))
+    return out
+
+
+def read_key_tty() -> str:
+    """Lee una tecla en modo cbreak decodificando flechas, Enter, Esc y atajos."""
+    if termios is None or tty is None:
+        return "ESC"
+    fd = sys.stdin.fileno()
+    old = termios.tcgetattr(fd)
+    try:
+        tty.setcbreak(fd)
+        ch = os.read(fd, 1)
+        if not ch:
+            return "ESC"
+        if ch in (b"\r", b"\n"):
+            return "ENTER"
+        if ch == b"\x03":
+            return "CTRL_C"
+        if ch in (b"\x7f", b"\x08"):
+            return "BACKSPACE"
+        if ch == b"\x1b":
+            # Esperar brevemente para distinguir Esc suelto de secuencia de flechas (\x1b[A).
+            if not select.select([fd], [], [], 0.03)[0]:
+                return "ESC"
+            nxt = os.read(fd, 1)
+            if nxt in (b"[", b"O") and select.select([fd], [], [], 0.03)[0]:
+                code = os.read(fd, 1)
+                arrows = {b"A": "UP", b"B": "DOWN", b"C": "RIGHT", b"D": "LEFT"}
+                if code in arrows:
+                    return arrows[code]
+                if code == b"H":
+                    return "HOME"
+                if code == b"F":
+                    return "END"
+                # Descartar secuencias extendidas (PgUp/Del: \x1b[5~)
+                while select.select([fd], [], [], 0.005)[0]:
+                    if os.read(fd, 1) in (b"~", b"A", b"B", b"C", b"D"):
+                        break
+            return "ESC"
+        try:
+            return ch.decode("utf-8", errors="ignore")
+        except Exception:
+            return ""
+    finally:
+        termios.tcsetattr(fd, termios.TCSADRAIN, old)
+
+
+def copy_to_clipboard(text: str) -> tuple[bool, str]:
+    """Copia texto al portapapeles (Wayland wl-copy, X11 xclip/xsel o OSC 52)."""
+    data = text.encode("utf-8")
+    for binary, args in (
+        ("wl-copy", ["wl-copy"]),
+        ("xclip", ["xclip", "-selection", "clipboard"]),
+        ("xsel", ["xsel", "--clipboard", "--input"]),
+    ):
+        if shutil.which(binary) is None:
+            continue
+        try:
+            # DEVNULL en stdout/stderr evita bloqueos con el proceso residente de wl-copy.
+            res = subprocess.run(
+                args,
+                input=data,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=2.0,
+                check=False,
+            )
+            if res.returncode == 0:
+                return True, binary
+        except Exception:
+            continue
+
+    if sys.stdout.isatty():
+        b64 = base64.b64encode(data).decode("ascii")
+        sys.stdout.write(f"\x1b]52;c;{b64}\a")
+        sys.stdout.flush()
+        return True, "OSC 52"
+    return False, "sin herramienta de portapapeles"
+
+
+class TerminalUI:
+    """Motor de recuadros y selección por flechas con respaldo automático a texto plano."""
+
+    def __init__(
+        self,
+        *,
+        input_fn: Callable[[str], str] = input,
+        output_fn: Callable[[str], None] = print,
+        key_fn: Callable[[], str] | None = None,
+    ) -> None:
+        self._input = input_fn
+        self._out = output_fn
+        self._key_fn = key_fn
+        is_tty = (
+            input_fn is input
+            and output_fn is print
+            and sys.stdin.isatty()
+            and sys.stdout.isatty()
+            and termios is not None
+        )
+        self.interactive = key_fn is not None or is_tty
+        self.use_color = is_tty and not os.environ.get("NO_COLOR")
+
+    def style(self, text: str, code: str) -> str:
+        return f"{code}{text}{_RST}" if self.use_color else text
+
+    def ok(self, text: str) -> str:
+        return self.style(text, _GREEN)
+
+    def warn(self, text: str) -> str:
+        return self.style(text, _YELLOW)
+
+    def err(self, text: str) -> str:
+        return self.style(text, _RED)
+
+    def dim(self, text: str) -> str:
+        return self.style(text, _DIM)
+
+    def bold(self, text: str) -> str:
+        return self.style(text, _BOLD)
+
+    def box_width(self) -> int:
+        if not self.interactive:
+            return 76
+        cols = shutil.get_terminal_size((84, 24)).columns
+        return max(60, min(94, cols - 2))
+
+    def clear(self) -> None:
+        if self.interactive and self._key_fn is None:
+            sys.stdout.write("\x1b[2J\x1b[H")
+            sys.stdout.flush()
+
+    def render_box(
+        self,
+        title: str,
+        lines: list[str],
+        *,
+        width: int | None = None,
+        footer: str = "",
+    ) -> list[str]:
+        """Construye un recuadro Unicode redondeado con título integrado en el borde superior."""
+        w = width or self.box_width()
+        inner = max(20, w - 4)
+        b = _CYAN if self.use_color else ""
+        t = _BCYAN if self.use_color else ""
+        r = _RST if self.use_color else ""
+
+        title_clean = truncate_ansi(title, inner - 2) if title else ""
+        if title_clean:
+            title_vis = visible_width(title_clean)
+            fill = max(1, w - 5 - title_vis)
+            top = f"{b}╭─ {t}{title_clean}{r}{b} {'─' * fill}╮{r}"
+        else:
+            top = f"{b}╭{'─' * (w - 2)}╮{r}"
+
+        out = [top]
+        for line in lines:
+            if line == "---":
+                out.append(f"{b}├{'─' * (w - 2)}┤{r}")
+            else:
+                out.append(f"{b}│{r} {pad_line(line, inner)} {b}│{r}")
+
+        if footer:
+            foot_clean = truncate_ansi(footer, inner - 2)
+            foot_vis = visible_width(foot_clean)
+            fill = max(1, w - 5 - foot_vis)
+            out.append(f"{b}╰─ {_DIM if self.use_color else ''}{foot_clean}{r}{b} {'─' * fill}╯{r}")
+        else:
+            out.append(f"{b}╰{'─' * (w - 2)}╯{r}")
+        return out
+
+    def emit_lines(self, lines: list[str]) -> None:
+        if self.interactive and self._key_fn is None:
+            sys.stdout.write("\n".join(lines) + "\n")
+            sys.stdout.flush()
+        else:
+            for line in lines:
+                self._out(line)
+
+    def ask_text(self, prompt: str) -> str:
+        try:
+            return self._input(prompt).strip()
+        except (EOFError, KeyboardInterrupt):
+            self._out("")
+            return ""
+
+    def confirm(self, prompt: str, *, default: bool = False) -> bool:
+        hint = "[S/n]" if default else "[s/N]"
+        ans = self.ask_text(f"  {prompt} {hint}: ").lower()
+        if not ans:
+            return default
+        return ans in ("s", "si", "sí", "y", "yes")
+
+    def pause(self, message: str = "Pulsa Enter para continuar...") -> None:
+        if not self.interactive:
+            return
+        self.emit_lines(["", f"  {self.dim(message)}"])
+        read_fn = self._key_fn or read_key_tty
+        read_fn()
+
+    def select(
+        self,
+        title: str,
+        items: list[MenuItem],
+        *,
+        header_boxes: list[list[str]] | None = None,
+        preview_fn: Callable[[MenuItem, int], list[str]] | None = None,
+        initial: int = 0,
+        cancel_value: str | None = None,
+        allow_left_right: bool = False,
+        footer: str = "↑/↓ mover · Enter elegir · número/atajo · Esc volver",
+        prompt_text: str = "  Opción: ",
+    ) -> tuple[str | None, str]:
+        """Muestra una lista navegable con flechas (o prompt de texto en modo no interactivo).
+
+        Devuelve `(valor_elegido, accion)` donde `accion` es `'ENTER'`, `'LEFT'`, `'RIGHT'` o `'ESC'`.
+        """
+        if not items:
+            return cancel_value, "ESC"
+
+        if not self.interactive:
+            for box in header_boxes or []:
+                self.emit_lines(box)
+            menu_lines = [self._format_plain_item(it) for it in items]
+            self.emit_lines(self.render_box(title, menu_lines))
+            raw = self.ask_text(prompt_text).lower()
+            if not raw:
+                return cancel_value, "ESC"
+            for it in items:
+                if (it.key is not None and raw == it.key.lower()) or raw == it.value.lower():
+                    return it.value, "ENTER"
+            return raw, "RAW"
+
+        idx = max(0, min(initial, len(items) - 1))
+        read_fn = self._key_fn or read_key_tty
+        hide_cursor = self._key_fn is None
+        if hide_cursor:
+            sys.stdout.write("\x1b[?25l")
+            sys.stdout.flush()
+        try:
+            while True:
+                w = self.box_width()
+                inner = w - 4
+                frame: list[str] = []
+                for box in header_boxes or []:
+                    frame.extend(box)
+                rows = [self._format_interactive_item(it, i == idx, inner) for i, it in enumerate(items)]
+                frame.extend(self.render_box(title, rows, width=w, footer=footer))
+                if preview_fn is not None:
+                    frame.extend(preview_fn(items[idx], w))
+                self.clear()
+                self.emit_lines(frame)
+
+                key = read_fn()
+                if key == "UP":
+                    idx = (idx - 1) % len(items)
+                elif key == "DOWN":
+                    idx = (idx + 1) % len(items)
+                elif key == "HOME":
+                    idx = 0
+                elif key == "END":
+                    idx = len(items) - 1
+                elif key in ("ENTER", " "):
+                    return items[idx].value, "ENTER"
+                elif allow_left_right and key in ("LEFT", "RIGHT"):
+                    return items[idx].value, key
+                elif key in ("ESC", "CTRL_C"):
+                    return cancel_value, "ESC"
+                elif len(key) == 1:
+                    low = key.lower()
+                    for it in items:
+                        if it.key is not None and low == it.key.lower():
+                            return it.value, "ENTER"
+        finally:
+            if hide_cursor:
+                sys.stdout.write("\x1b[?25h")
+                sys.stdout.flush()
+
+    def _format_plain_item(self, item: MenuItem) -> str:
+        prefix = f"[{item.key}] " if item.key is not None else " -  "
+        hint = f"  ({item.hint})" if item.hint else ""
+        return f"{prefix}{item.label}{hint}"
+
+    def _format_interactive_item(self, item: MenuItem, selected: bool, inner: int) -> str:
+        key_tag = f"[{item.key}] " if item.key is not None else "    "
+        hint_txt = f"  {item.hint}" if item.hint else ""
+        if selected:
+            raw = f"▸ {key_tag}{item.label}{hint_txt}"
+            padded = pad_line(raw, inner)
+            return f"{_SEL}{padded}{_RST}" if self.use_color else padded
+        key_s = self.dim(key_tag) if key_tag.strip() else key_tag
+        hint_s = self.dim(hint_txt) if hint_txt else ""
+        return f"  {key_s}{item.label}{hint_s}"
