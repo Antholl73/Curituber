@@ -2,11 +2,11 @@
 
 ## 1. Visión y Restricciones Técnicas
 
-**Curituber** es una herramienta de *character swap* 3D en tiempo real desde **una sola imagen de referencia** enfocada en **modo avatar** (fondo transparente o chroma para streaming/video), capaz de operar tanto en **cuerpo completo (baile 360°)** como en **solo torso (sentado frente a la cámara)** con **bajo consumo de RAM y VRAM**.
+**Curituber** es una herramienta de *character swap* 3D en tiempo real desde **una imagen de referencia** (una sola vista, o una hoja con frente, espalda y perfiles) enfocada en **modo avatar** (fondo transparente o chroma para streaming/video), capaz de operar tanto en **cuerpo completo (baile 360°)** como en **solo torso (sentado frente a la cámara)** con **bajo consumo de RAM y VRAM**.
 
 - **Entorno objetivo de referencia:** Linux (CachyOS / Wayland en Niri), Python 3.12 (`uv`), GPU básica (4 GB VRAM, ej. RTX 3050 Mobile con CUDA/ONNX Runtime).
 - **Principio arquitectónico central ("One-Shot Setup + Render Ligero"):**
-  1. **Fase de importación (1 vez):** Todo modelo pesado de imagen a 3D (`isnet-general-use.onnx`, `depth_anything_v2_vits.onnx`) corre una sola vez para generar/cachear el avatar riggeado y su textura trasera; luego se descarga de memoria antes de iniciar la captura en vivo.
+  1. **Fase de importación (1 vez):** Todo modelo pesado de imagen a 3D (`isnet-general-use.onnx`, `depth_anything_v2_vits.onnx`, `rtmpose-m_humanart_256x192.onnx`) corre una sola vez para generar/cachear el avatar riggeado y su textura trasera; luego se descarga de memoria antes de iniciar la captura en vivo.
   2. **Fase en vivo (tiempo real):** Prohibido correr modelos generativos/difusión por frame. Solo corren trackers ligeros (MediaPipe Tasks en CPU + lip-sync en `sounddevice`) y renderizado 3D en GPU (`GLFW + ModernGL`).
 - **Presupuesto en tiempo real:** Mantener el bucle vivo con cero asignaciones innecesarias por frame (buffers NumPy pre-asignados), apuntando a `< 400–500 MB` de RAM RSS durante el tracking/renderizado.
 
@@ -21,9 +21,9 @@ app/  ──▶  capture/  ──▶  core/
  │            │              ▲
  ▼            │              │
 render/ ──────┴────▶ retarget/
- │                           │
- ▼                           │
-tracking/ ──▶ assets/ ───────┘
+ │                      ▲    │
+ ▼                      │    │
+tracking/ ──▶ assets/ ──┴────┴── avatar/
 ```
 
 ### Mapa de módulos actuales
@@ -33,16 +33,44 @@ tracking/ ──▶ assets/ ───────┘
 | `core/` | Contratos compartidos (`TrackingFrame`, `AvatarPose`, `PostureState`, `MicState`, `CalibrationState`), `Protocol`s (`FrameSource`, `AudioMouthSource`, `TrackingPipeline`), topología MediaPipe/ARKit, álgebra 3D (cuaterniones/matrices) y filtros `OneEuroFilter`/`VectorOneEuroFilter`. **No importa** `mediapipe.tasks` ejecutables, `cv2`, `glfw` ni `moderngl` en `types.py`/`filters.py`/`math3d.py`. | [types.py](src/curituber/core/types.py), [topology.py](src/curituber/core/topology.py), [filters.py](src/curituber/core/filters.py), [math3d.py](src/curituber/core/math3d.py) |
 | `assets/` | Descarga atómica, rutas (`CURITUBER_MODELS_DIR` / `models/`), generación determinista del maniquí `.glb` en `cache/` y verificación de modelos `.task` y `.onnx`. | [models.py](src/curituber/assets/models.py), [mannequin.py](src/curituber/assets/mannequin.py) |
 | `capture/` | Fuentes de entrada de hardware con buffers reutilizables (`WebcamCapture` V4L2 con captura asíncrona `buffersize=2` y control anti-*motion blur*, más `MicLipSync` por `sounddevice`). | [camera.py](src/curituber/capture/camera.py), [audio.py](src/curituber/capture/audio.py) |
-| `tracking/` | Inferencia paralela sobre frames RGB (`PoseLandmarker`, `HandTracker` 2×2 anti-cruce, `FaceTracker` con *Hold & Decay*), coherencia mano→brazo al cruzarlos (`ArmFusion`, `PoseWristGuard`), postura/hombros/cadera (`PostureAnalyzer`) y detección de oclusión cruzada (`OcclusionDetector`). | [posture.py](src/curituber/tracking/posture.py), [hands.py](src/curituber/tracking/hands.py), [arm_fusion.py](src/curituber/tracking/arm_fusion.py), [arm_slot.py](src/curituber/tracking/arm_slot.py), [wrist_guard.py](src/curituber/tracking/wrist_guard.py), [face.py](src/curituber/tracking/face.py), [occlusion.py](src/curituber/tracking/occlusion.py), [pipeline.py](src/curituber/tracking/pipeline.py) |
-| `retarget/` | Esqueleto canónico (`CANONICAL_BONES`), primitivas IK 2-huesos (`ik.py`), objetivo 3D de muñeca/profundidad/nuca (`wrist_target.py`) y `HumanoidRetargeter`: convierte `TrackingFrame` en pose 3D, giro 360° y mezcla sentado/cuerpo completo. | [skeleton.py](src/curituber/retarget/skeleton.py), [ik.py](src/curituber/retarget/ik.py), [wrist_target.py](src/curituber/retarget/wrist_target.py), [solver.py](src/curituber/retarget/solver.py) |
+| `tracking/` | Inferencia paralela sobre frames RGB (`PoseLandmarker`, `HandTracker` 2×2 anti-cruce, `FaceTracker` con *Hold & Decay*), coherencia mano→brazo al cruzarlos (`ArmFusion`, `PoseWristGuard`), manos juntas al rezar o aplaudir (`JoinedHands`), postura/hombros/cadera (`PostureAnalyzer`) y detección de oclusión cruzada (`OcclusionDetector`). | [posture.py](src/curituber/tracking/posture.py), [hands.py](src/curituber/tracking/hands.py), [joined_hands.py](src/curituber/tracking/joined_hands.py), [arm_fusion.py](src/curituber/tracking/arm_fusion.py), [arm_slot.py](src/curituber/tracking/arm_slot.py), [wrist_guard.py](src/curituber/tracking/wrist_guard.py), [face.py](src/curituber/tracking/face.py), [occlusion.py](src/curituber/tracking/occlusion.py), [pipeline.py](src/curituber/tracking/pipeline.py) |
+| `retarget/` | Esqueleto canónico (`CANONICAL_BONES`), primitivas IK 2-huesos (`ik.py`), objetivo 3D de muñeca/profundidad/nuca (`wrist_target.py`), suavizado adaptativo de transiciones (`smoothing.py`) y `HumanoidRetargeter`: convierte `TrackingFrame` en pose 3D, giro 360° y mezcla sentado/cuerpo completo. | [skeleton.py](src/curituber/retarget/skeleton.py), [ik.py](src/curituber/retarget/ik.py), [wrist_target.py](src/curituber/retarget/wrist_target.py), [smoothing.py](src/curituber/retarget/smoothing.py), [solver.py](src/curituber/retarget/solver.py) |
 | `render/` | Ventana nativa Wayland/X11 (`GlfwWindow` + `moderngl` con framebuffer transparente), cargador `.glb` (`load_glb_avatar`), skinning 3D en GPU (`SkinnedAvatarRenderer`), quad fullscreen y overlay 2D. | [window.py](src/curituber/render/window.py), [glb_loader.py](src/curituber/render/glb_loader.py), [avatar_scene.py](src/curituber/render/avatar_scene.py), [video_quad.py](src/curituber/render/video_quad.py), [overlay.py](src/curituber/render/overlay.py) |
-| `app/` | Orquestación de casos de uso (`track_runner.py`, `avatar_runner.py`) y CLI (`curituber`). | [track_runner.py](src/curituber/app/track_runner.py), [avatar_runner.py](src/curituber/app/avatar_runner.py), [cli.py](src/curituber/app/cli.py) |
+| `avatar/` | Conversión *One-Shot* en un subproceso: recorte (IS-Net), pose para dibujos (RTMPose Human-Art), profundidad, reparto por huesos, pose T, volumen y pintura (de una imagen o de varias vistas), catálogo de caché (`catalog.py`) y `.glb` cacheado con su informe de avisos. Ver el flujo debajo de la tabla. | [pipeline.py](src/curituber/avatar/pipeline.py), [catalog.py](src/curituber/avatar/catalog.py), [_worker.py](src/curituber/avatar/_worker.py), [builder.py](src/curituber/avatar/builder.py), [image_source.py](src/curituber/avatar/image_source.py), [view_sheet.py](src/curituber/avatar/view_sheet.py), [character_views.py](src/curituber/avatar/character_views.py), [vision.py](src/curituber/avatar/vision.py), [matting.py](src/curituber/avatar/matting.py), [reference_pose.py](src/curituber/avatar/reference_pose.py), [pose_points.py](src/curituber/avatar/pose_points.py), [onnx_runner.py](src/curituber/avatar/onnx_runner.py), [silhouette.py](src/curituber/avatar/silhouette.py), [landmarks.py](src/curituber/avatar/landmarks.py), [rest_skeleton.py](src/curituber/avatar/rest_skeleton.py), [parts.py](src/curituber/avatar/parts.py), [skinning.py](src/curituber/avatar/skinning.py), [hand_rig.py](src/curituber/avatar/hand_rig.py), [surface.py](src/curituber/avatar/surface.py), [body_grid.py](src/curituber/avatar/body_grid.py), [sculpt.py](src/curituber/avatar/sculpt.py), [side_profile.py](src/curituber/avatar/side_profile.py), [view_align.py](src/curituber/avatar/view_align.py), [views_shaper.py](src/curituber/avatar/views_shaper.py), [charts.py](src/curituber/avatar/charts.py), [views_painter.py](src/curituber/avatar/views_painter.py), [mesh_builder.py](src/curituber/avatar/mesh_builder.py), [character.py](src/curituber/avatar/character.py), [back_texture.py](src/curituber/avatar/back_texture.py), [glb_writer.py](src/curituber/avatar/glb_writer.py), [advice.py](src/curituber/avatar/advice.py) |
+| `app/` | Orquestación de casos de uso (`track_runner.py`, `avatar_runner.py`), menú interactivo ligero en terminal (`menu.py`), editor de puntos del cuerpo (`points_editor.py`) y CLI (`curituber`: `menu`, `download-models`, `import-avatar`, `track`, `avatar`). | [track_runner.py](src/curituber/app/track_runner.py), [avatar_runner.py](src/curituber/app/avatar_runner.py), [menu.py](src/curituber/app/menu.py), [points_editor.py](src/curituber/app/points_editor.py), [cli.py](src/curituber/app/cli.py) |
 
-### Expansión prevista (Hitos 3–5)
+### Flujo de importación (`avatar/`)
+
+```text
+pipeline (caché + subproceso) ─▶ _worker ─▶ builder
+  vision:       image_source → view_sheet (¿hoja de vistas?) → matting → reference_pose
+                (+ pose_points a mano) → character_views → profundidad
+  proporciones: silhouette → landmarks → rest_skeleton
+  malla:        body_grid (parts) → mesh_builder (skinning + surface)
+  aspecto:      character elige Shaper y Painter (contratos en sculpt)
+                  una imagen:   TypicalShaper + DualPainter (espalda de back_texture)
+                  varias vistas: ViewsShaper (side_profile) + ViewsPainter (view_align, charts)
+  salida:       glb_writer (+ avisos de advice)
+```
+
+- **En vivo solo se cargan** `pipeline`, `catalog`, `pose_points`, `image_source` y `glb_writer`. Nada que importe ONNX puede colgar de ellos: lo vigila `test_live_mode_does_not_load_the_import_machinery`.
+- **Reparto por cercanía geodésica:** cada celda va al hueso más cercano *caminando por dentro de la silueta* (`parts.py`). No volver a cortar con líneas rectas: una espada alzada acababa siendo cabeza y un muslo abierto, brazo.
+- **Solo se mueve lo localizado:** un brazo o pierna que la pose no encontró se queda pegado al tronco en vez de romper el dibujo (`CharacterLayout.limbs`).
+- **Hojas de vistas:** si la imagen trae de 2 a 6 figuras de altura parecida sobre fondo liso, se separan y se reconocen solas por su pose (frente, espalda, perfil izquierdo y derecho); no hay opción que activar. Los perfiles dan el grosor y la pintura de cabeza y piernas; la espalda se alinea hueso a hueso porque la IA nunca repite la pose exacta. Lo que falte se inventa y se avisa.
+- **Forma y montaje van separados:** `mesh_builder` no sabe de dónde salen el grosor ni el color. Para otra fuente (p. ej. un modelo 3D local) basta otro `Shaper`/`Painter`.
+- **Puntos a mano** (`import-avatar --edit-points`): en una hoja se marcan sobre la figura frontal; se guardan en `cache/points/` por contenido de la imagen y forman parte de la clave de caché.
+- **Al cambiar el resultado de la conversión**, subir `PIPELINE_VERSION` en `pipeline.py` para invalidar los avatares cacheados.
+- **Límites conocidos:** con una sola imagen la espalda se inventa a partir del frente; de perfil los brazos tapan el torso, así que sus costados se pintan mezclando frente y espalda; la cara es un relieve suave, no una malla esculpida; los brazos cruzados o delante del cuerpo y los personajes sentados salen deformados; IS-Net falla con fondos complejos (mejor un PNG sin fondo).
+
+#### Cómo pedir la hoja a una IA de imágenes
+
+> Hoja de referencia del mismo personaje de cuerpo entero, 4 vistas en una fila: de frente, perfil izquierdo, de espaldas y perfil derecho. Pose en A (brazos separados del cuerpo, palmas abiertas, piernas algo separadas), de pie, misma altura y escala en las cuatro, sin armas ni objetos, sin sombras ni texto, fondo blanco liso, luz uniforme, vista ortográfica.
+
+### Expansión prevista (Hitos 4–5)
 
 Los próximos módulos se enchufan encima de `core.types.TrackingFrame` y `render.glb_loader.SkinnedAvatarAsset` sin romper `capture/`, `tracking/` ni `retarget/`:
 
-- `src/curituber/avatar/` *(Hito 3–4)*: Pipeline *One-Shot* (`isnet-general-use.onnx` + `depth_anything_v2_vits.onnx`), ajuste de proporciones de maniquí base, proyección frontal, síntesis de textura trasera/nuca y caché local en `cache/`.
+- `src/curituber/avatar/` + `render/` *(Hito 4)*: Deformación / blendshapes faciales (ojos/mirada/boca/lip-sync) sobre el avatar cacheado generado desde imagen.
 - `src/curituber/output/` *(Hito 5)*: Salida hacia cámara virtual (`pyvirtualcam` / `v4l2loopback`) y utilidades de streaming para OBS.
 
 ---
@@ -52,7 +80,7 @@ Los próximos módulos se enchufan encima de `core.types.TrackingFrame` y `rende
 1. **Separar cálculo de IO/render:** `tracking/` nunca abre ventanas ni lee cámaras directamente; solo procesa `np.ndarray` RGB y devuelve `TrackingFrame`. Esto permite cambiar la fuente de entrada (webcam, video pregrabado, pruebas unitarias) sin tocar el tracker.
 2. **Reutilización de buffers en bucles calientes:** Toda estructura que se actualice a 30–60 FPS (buffers RGB, arrays de landmarks, texturas GPU, estado de audio) debe pre-asignarse al inicializar y actualizarse *in-place*.
 3. **MediaPipe Tasks API moderna:** Usar exclusivamente `mediapipe.tasks.python.vision` (`PoseLandmarker`, `HandLandmarker`, `FaceLandmarker`) en `RunningMode.VIDEO` con `.task` locales en `models/`. No usar `mp.solutions` (eliminado en versiones modernas de `mediapipe`).
-4. **ONNX Runtime sin PyTorch en producción:** Para inferencia neural (IS-Net, Depth Anything V2 Small) usar `onnxruntime-gpu` con fallback automático a CPU, descargando sesiones de memoria al terminar la importación del avatar.
+4. **ONNX Runtime sin PyTorch en producción:** Para inferencia neural (IS-Net, Depth Anything V2 Small, RTMPose) usar `onnxruntime-gpu` con fallback automático a CPU, descargando sesiones de memoria al terminar la importación del avatar.
 5. **Módulos pequeños y cohesivos:** Mantener cada archivo enfocado en una única responsabilidad (~80–250 líneas). Evitar duplicación entre lado izquierdo/derecho o entre renderizadores usando clases/slots parametrizados (ej. `_HandSlot`).
 
 ---
@@ -61,7 +89,7 @@ Los próximos módulos se enchufan encima de `core.types.TrackingFrame` y `rende
 
 - [x] **Hito 1:** Captura V4L2 + Tracker 3D (Cuerpo 33 pts + Cadera/Torsión + Manos 21×2 + Cara 478 pts / 51 blendshapes) + Lip-sync híbrido por micrófono + Ventana GLFW/ModernGL + Calibración (`C`).
 - [x] **Hito 2:** Motor de retargeting 3D (posiciones → cuaterniones, giro 360° y mezcla suave sentado/cuerpo completo) + render de maniquí `.glb` con fondo transparente.
-- [ ] **Hito 3:** Conversor *One-Shot* Imagen → Avatar 3D cacheado (IS-Net + Depth Anything V2 Small + ajuste de proporciones + síntesis de parte trasera/nuca).
+- [x] **Hito 3:** Conversor *One-Shot* Imagen → Avatar 3D cacheado (IS-Net + RTMPose Human-Art + Depth Anything V2 Small + ajuste de proporciones + síntesis de parte trasera/nuca), con volumen, espalda y costados reales si la imagen es una hoja de vistas.
 - [ ] **Hito 4:** Expresividad facial sobre la malla generada (ojos/mirada/boca/lip-sync).
 - [ ] **Hito 5:** Salida a cámara virtual (`v4l2loopback` / `pyvirtualcam`), integración OBS en Niri y perfilado final de memoria.
 
@@ -77,10 +105,16 @@ Los próximos módulos se enchufan encima de `core.types.TrackingFrame` y `rende
   ```bash
   .venv/bin/pytest -v
   ```
-- **Probar tracker / avatar 3D en vivo:**
+- **Probar menú interactivo / tracker / avatar 3D en vivo:**
   ```bash
+  ./scripts/menu.sh
+  .venv/bin/curituber menu
   .venv/bin/curituber track
   .venv/bin/curituber avatar --show-cam
+  .venv/bin/curituber import-avatar ruta/personaje.png
+  .venv/bin/curituber import-avatar ruta/hoja_4_vistas.png
+  .venv/bin/curituber import-avatar ruta/personaje.png --edit-points
+  .venv/bin/curituber avatar --image ruta/personaje.png --show-cam
   .venv/bin/curituber avatar --headless --frames 30
   ```
 - **Convención de commits:** Usar prefijos con barra (`feat/...`, `fix/...`, `refactor/...`, `chore/...`, `test/...`, `docs/...`).
