@@ -189,6 +189,27 @@ def pronate_arm(
     return pos, nrm
 
 
+def _estimate_neck_half_width(
+    posed: np.ndarray,
+    y_lo: float,
+    y_hi: float,
+    sh_half: float,
+) -> float:
+    """Estima el semiancho real del cuello en la banda `[y_lo, y_hi]` acotado anatómicamente."""
+    lo_lim, hi_lim = 0.28 * sh_half, 0.44 * sh_half
+    ys = posed[:, 1]
+    xs = np.abs(posed[:, 0])
+    narrowest: float | None = None
+    for y_c in np.linspace(y_lo, max(y_lo + 0.005, y_hi), 5):
+        band = np.abs(ys - y_c) <= 0.010
+        if int(band.sum()) >= 6:
+            w = float(np.percentile(xs[band], 95))
+            narrowest = w if narrowest is None else min(narrowest, w)
+    if narrowest is None:
+        return 0.36 * sh_half
+    return float(np.clip(narrowest, lo_lim, hi_lim))
+
+
 def pose_trunk(
     part: int,
     xy: np.ndarray,
@@ -220,16 +241,21 @@ def pose_trunk(
     if np.any(upper):
         yu = y[upper]
         xu = np.abs(posed[upper, 0])
-        neck_lo = max(chest, neck - 0.055)
-        neck_hi = max(neck_lo + 0.02, neck)
-        head_hi = max(chin, neck_hi + 0.025)
-        to_neck = _smoothstep(yu, neck_lo, neck_hi)
-        # Debajo del mentón, los hombros/hombreras (|x| ancho) se quedan fijos al pecho.
         sh_half = max(0.08, abs(rest["leftUpperArm"][0]))
-        in_neck_x = 1.0 - _smoothstep(xu, 0.50 * sh_half, 0.90 * sh_half)
-        above_chin = _smoothstep(yu, neck_hi, head_hi)
-        to_neck = to_neck * np.maximum(in_neck_x, above_chin)
-        to_head = _smoothstep(yu, neck_hi - 0.01, head_hi)
+        neck_span = max(0.025, chin - sh_y)
+        # Base del cuello siempre sobre la línea de hombros; nunca arrastra clavículas ni trapecios.
+        neck_lo = max(chest, sh_y + min(0.018, 0.25 * neck_span), neck - 0.028)
+        neck_hi = max(neck_lo + min(0.018, 0.30 * neck_span), neck + 0.004)
+        chin_y = max(chin, neck_hi + 0.008)
+        head_hi = max(chin_y + min(0.022, 0.35 * neck_span), rest["head"][1] + 0.012)
+
+        neck_half = _estimate_neck_half_width(posed, neck_lo, chin_y, sh_half)
+        to_neck_y = _smoothstep(yu, neck_lo, neck_hi)
+        # Debajo del mentón solo gira la columna estrecha del cuello; hombros/trapecios quedan en pecho.
+        in_neck_x = 1.0 - _smoothstep(xu, neck_half * 0.90, neck_half * 1.25 + 0.015)
+        above_chin = _smoothstep(yu, chin_y - 0.008, head_hi)
+        to_neck = np.maximum(to_neck_y * in_neck_x, above_chin)
+        to_head = _smoothstep(yu, chin_y - 0.014, head_hi)
         w_hi = np.stack(
             [1.0 - to_neck, to_neck * (1.0 - to_head), to_neck * to_head],
             axis=1,

@@ -156,6 +156,10 @@ def test_head_mirror_yaw_and_no_double_rotation_with_torso() -> None:
     head_total = quat_mul(pose.local_rotations["neck"], pose.local_rotations["head"])
     nose = quat_rotate_vec(head_total, np.array([0.0, 0.0, 1.0], dtype=np.float32))
     assert nose[0] > 0.45  # Mira hacia +X (derecha de pantalla)
+    # La cabeza absorbe la mayor parte del giro (~80%) para no retorcer la base del cuello/hombros.
+    neck_deg = 2.0 * math.degrees(math.acos(min(1.0, abs(float(pose.local_rotations["neck"][3])))))
+    head_deg = 2.0 * math.degrees(math.acos(min(1.0, abs(float(pose.local_rotations["head"][3])))))
+    assert head_deg > neck_deg * 3.0
 
     # Si torso y cabeza giran +30° hacia +X juntos, el cuello local no debe duplicar el giro
     tf_both = _make_tracking_frame(yaw_deg=-30.0)  # -30 en posture.py = +30° en OpenGL (+X)

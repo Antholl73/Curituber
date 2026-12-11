@@ -109,6 +109,31 @@ def test_raised_sword_moves_with_the_hand_that_holds_it(mesh: RiggedCharacterMes
     assert _main_bones(mesh, HEAD_TOP) <= {"neck", "head"}
 
 
+def test_shoulders_and_trapezius_stay_anchored_to_chest_not_neck(mesh: RiggedCharacterMesh) -> None:
+    """Al girar o ladear la cabeza, hombros y trapecios (|x| ancho) deben seguir al pecho."""
+    neck_j = CANONICAL_BONES.index("neck")
+    head_j = CANONICAL_BONES.index("head")
+    chest_j = CANONICAL_BONES.index("chest")
+
+    sh_x = abs(mesh.joint_positions["leftUpperArm"][0])
+    sh_y = mesh.joint_positions["leftUpperArm"][1]
+    neck_y = mesh.joint_positions["neck"][1]
+
+    # Zona de hombros y trapecios debajo del mentón, fuera de la columna del cuello.
+    trapezius = (
+        (mesh.positions[:, 1] >= sh_y - 0.02)
+        & (mesh.positions[:, 1] <= neck_y + 0.005)
+        & (np.abs(mesh.positions[:, 0]) >= 0.70 * sh_x)
+        & (np.abs(mesh.positions[:, 0]) <= sh_x)
+    )
+    # Solo vértices del tronco (descartando las mangas del brazo).
+    w_chest = (mesh.weights * (mesh.joints == chest_j)).sum(axis=1)
+    w_nh = (mesh.weights * ((mesh.joints == neck_j) | (mesh.joints == head_j))).sum(axis=1)
+    trunk_trap = trapezius & ((w_chest + w_nh) > 0.5)
+    assert int(trunk_trap.sum()) > 10
+    assert float(w_nh[trunk_trap].max()) < 0.05
+
+
 def test_spread_thigh_is_a_leg_and_not_an_arm(mesh: RiggedCharacterMesh) -> None:
     assert _main_bones(mesh, RIGHT_THIGH) <= {"rightUpperLeg", "rightLowerLeg"}
 

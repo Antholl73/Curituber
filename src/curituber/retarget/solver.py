@@ -291,8 +291,9 @@ class HumanoidRetargeter:
         else:
             q_head_rel = q_pose_head_rel
 
-        rotations["neck"] = quat_slerp(quat_identity(), q_head_rel, 0.35)
-        rotations["head"] = quat_slerp(quat_identity(), q_head_rel, 0.65)
+        # Concentrar el giro/ladeo en la base del cráneo (80%) para no retorcer la base del cuello.
+        rotations["neck"] = quat_slerp(quat_identity(), q_head_rel, 0.20)
+        rotations["head"] = quat_slerp(quat_identity(), q_head_rel, 0.80)
 
         hip_dx = frame.posture.hip_center_xy[0] - cal.hip_offset_x
         sway_x = (
