@@ -56,6 +56,15 @@ class GlfwWindow:
         self._prev_keys[key] = pressed
         return pressed and not was_pressed
 
+    def cursor_fraction(self) -> tuple[float, float]:
+        """Posición del ratón en [0..1] de la ventana, con (0, 0) arriba a la izquierda."""
+        x, y = glfw.get_cursor_pos(self._window)
+        w, h = glfw.get_window_size(self._window)
+        return x / max(1, w), y / max(1, h)
+
+    def mouse_down(self, button: int) -> bool:
+        return glfw.get_mouse_button(self._window, button) == glfw.PRESS
+
     def begin_frame(
         self,
         clear_rgba: tuple[float, float, float, float] = (0.05, 0.05, 0.07, 1.0),

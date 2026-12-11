@@ -76,11 +76,12 @@ void main() {
     vec4 albedo = v_color * u_base_color;
     if (u_has_tex == 1) {
         albedo *= texture(u_tex, v_uv);
+        light = max(light, vec3(0.74));
     }
     if (albedo.a < 0.05) {
         discard;
     }
-    frag_color = vec4(albedo.rgb * min(light, vec3(1.15)), albedo.a);
+    frag_color = vec4(albedo.rgb * min(light, vec3(1.12)), albedo.a);
 }
 """
 

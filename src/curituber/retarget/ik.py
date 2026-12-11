@@ -13,6 +13,7 @@ from curituber.core.math3d import (
     quat_mul,
     quat_normalize,
     quat_rotate_vec,
+    quat_slerp,
 )
 
 
@@ -97,6 +98,146 @@ def hand_target_rotation(
     twist_world = quat_from_two_vectors(cur_proj, tgt_proj)
     full_world = quat_normalize(quat_mul(twist_world, world_aim))
     return quat_normalize(quat_mul(quat_conj(parent_world_rot), full_world))
+
+
+def split_axial_twist(
+    local_rot: np.ndarray,
+    axis: np.ndarray,
+    fraction: float = 0.5,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Reparte la torsión axial de una muñeca entre antebrazo y mano sin alterar su pose final."""
+    u = normalize(axis)
+    if float(np.linalg.norm(u)) < 1e-4:
+        return quat_identity(), local_rot
+    q = quat_normalize(local_rot)
+    if float(q[3]) < 0.0:
+        q = -q
+    proj = float(np.dot(q[:3], u)) * u
+    q_twist = np.array([proj[0], proj[1], proj[2], float(q[3])], dtype=np.float32)
+    norm = float(np.linalg.norm(q_twist))
+    if norm < 1e-6:
+        return quat_identity(), q
+    q_twist /= norm
+    q_parent = quat_slerp(quat_identity(), q_twist, float(np.clip(fraction, 0.0, 1.0)))
+    q_child = quat_normalize(quat_mul(quat_conj(q_parent), q))
+    return q_parent, q_child
+
+
+def _bend_angle_deg(a: np.ndarray, b: np.ndarray, c: np.ndarray) -> float:
+    """Ángulo de flexión en grados en el vértice `b` (0° = recto, 90° = doblado a escuadra)."""
+    v1 = normalize(b - a)
+    v2 = normalize(c - b)
+    if float(np.linalg.norm(v1)) < 1e-4 or float(np.linalg.norm(v2)) < 1e-4:
+        return 0.0
+    return math.degrees(math.acos(float(np.clip(np.dot(v1, v2), -1.0, 1.0))))
+
+
+_NEUTRAL_FINGER_SPLAY_DEG: dict[str, float] = {
+    "Index": 8.0,
+    "Middle": 0.0,
+    "Ring": -6.0,
+    "Pinky": -14.0,
+}
+
+
+def estimate_finger_poses(hand_world: np.ndarray) -> dict[str, tuple[float, float, float]]:
+    """Calcula `(curl_base, curl_punta, apertura_deg)` para cada uno de los 5 dedos.
+
+    Combina ángulos 3D por articulación con razones de distancia (inmunes al escorzo en Z
+    cuando cierras el puño mirando a cámara) y proyección en el plano de la palma para splay.
+    """
+    wrist = hand_world[0]
+    palm_size = float(np.linalg.norm(hand_world[9] - wrist))
+    if palm_size < 1e-4:
+        return {name: (0.0, 0.0, 0.0) for name in ("Thumb", "Index", "Middle", "Ring", "Pinky")}
+
+    forward = normalize(hand_world[9] - wrist)
+    raw_rad = hand_world[5] - hand_world[17]
+    radial = normalize(raw_rad - float(np.dot(raw_rad, forward)) * forward)
+    palm_n = normalize(np.cross(forward, radial))
+    has_plane = (
+        float(np.linalg.norm(forward)) > 1e-4
+        and float(np.linalg.norm(radial)) > 1e-4
+        and float(np.linalg.norm(palm_n)) > 1e-4
+    )
+
+    poses: dict[str, tuple[float, float, float]] = {}
+    for name, mcp, pip, dip, tip in (
+        ("Index", 5, 6, 7, 8),
+        ("Middle", 9, 10, 11, 12),
+        ("Ring", 13, 14, 15, 16),
+        ("Pinky", 17, 18, 19, 20),
+    ):
+        p_mcp, p_pip, p_dip, p_tip = (
+            hand_world[mcp],
+            hand_world[pip],
+            hand_world[dip],
+            hand_world[tip],
+        )
+        fdir = normalize(p_pip - p_mcp)
+        if has_plane and float(np.linalg.norm(fdir)) > 1e-4:
+            # Flexión MCP en el plano sagital (forward, palm_n): inmune al abanico lateral de la palma.
+            bend_mcp = math.degrees(
+                math.atan2(abs(float(np.dot(fdir, palm_n))), float(np.dot(fdir, forward)))
+            )
+        else:
+            bend_mcp = _bend_angle_deg(wrist, p_mcp, p_pip)
+        bend_pip = _bend_angle_deg(p_mcp, p_pip, p_dip)
+        bend_dip = _bend_angle_deg(p_pip, p_dip, p_tip)
+
+        # Razón de cuerda y distancia a muñeca: detecta cierre completo incluso de frente en Z.
+        seg_len = (
+            float(np.linalg.norm(p_pip - p_mcp))
+            + float(np.linalg.norm(p_dip - p_pip))
+            + float(np.linalg.norm(p_tip - p_dip))
+        )
+        chord_ratio = float(np.linalg.norm(p_tip - p_mcp)) / max(1e-4, seg_len)
+        chord_curl = float(np.clip((0.92 - chord_ratio) / 0.42, 0.0, 1.0))
+        wrist_ratio = float(np.linalg.norm(p_tip - wrist)) / palm_size
+        wrist_curl = float(np.clip((1.62 - wrist_ratio) / 0.62, 0.0, 1.0))
+
+        mcp_ang_curl = float(np.clip((bend_mcp - 12.0) / 72.0, 0.0, 1.0))
+        pip_ang_curl = float(np.clip((0.65 * bend_pip + 0.35 * bend_dip - 12.0) / 76.0, 0.0, 1.0))
+        prox_curl = max(mcp_ang_curl, 0.80 * chord_curl, 0.85 * wrist_curl)
+        dist_curl = max(pip_ang_curl, chord_curl)
+
+        splay_deg = 0.0
+        if has_plane:
+            fdir = normalize(p_pip - p_mcp)
+            if float(np.linalg.norm(fdir)) > 1e-4:
+                fwd_c = float(np.dot(fdir, forward))
+                rad_c = float(np.dot(fdir, radial))
+                raw_deg = math.degrees(math.atan2(rad_c, max(0.15, fwd_c)))
+                splay_deg = float(
+                    np.clip(raw_deg - _NEUTRAL_FINGER_SPLAY_DEG[name], -18.0, 18.0)
+                ) * (1.0 - prox_curl)
+        poses[name] = (prox_curl, dist_curl, splay_deg)
+
+    # Pulgar 2-DOF: oposición en base (CMC/MCP) + flexión en punta (IP) + abducción radial.
+    p_cmc, p_mcp, p_ip, p_tip = hand_world[1], hand_world[2], hand_world[3], hand_world[4]
+    base_bend = float(np.clip((_bend_angle_deg(p_cmc, p_mcp, p_ip) - 14.0) / 56.0, 0.0, 1.0))
+    tip_bend = float(np.clip((_bend_angle_deg(p_mcp, p_ip, p_tip) - 14.0) / 62.0, 0.0, 1.0))
+    reach_pinky = float(np.linalg.norm(p_tip - hand_world[17])) / palm_size
+    opp_curl = float(np.clip((1.30 - reach_pinky) / 0.65, 0.0, 1.0))
+    thumb_prox = float(np.clip(max(0.50 * base_bend + 0.50 * opp_curl, 0.90 * opp_curl), 0.0, 1.0))
+    thumb_dist = float(np.clip(max(tip_bend, 0.70 * opp_curl), 0.0, 1.0))
+
+    thumb_splay = 0.0
+    if has_plane:
+        tdir = normalize(p_tip - p_cmc)
+        if float(np.linalg.norm(tdir)) > 1e-4:
+            rad_t = float(np.dot(tdir, radial))
+            fwd_t = float(np.dot(tdir, forward))
+            raw_t = math.degrees(math.atan2(rad_t, max(0.15, fwd_t)))
+            thumb_splay = float(np.clip(raw_t - 36.0, -16.0, 22.0)) * (1.0 - thumb_prox)
+    poses["Thumb"] = (thumb_prox, thumb_dist, thumb_splay)
+    return poses
+
+
+def estimate_finger_curls(hand_world: np.ndarray) -> dict[str, float]:
+    """Estima la flexión individual [0=estirado, 1=cerrado] de los 5 dedos desde 21 landmarks 3D."""
+    poses = estimate_finger_poses(hand_world)
+    return {name: 0.55 * prox + 0.45 * dist for name, (prox, dist, _) in poses.items()}
 
 
 def solve_two_bone_ik(

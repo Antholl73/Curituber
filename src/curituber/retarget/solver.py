@@ -35,6 +35,7 @@ from curituber.core.topology import (
 )
 from curituber.core.types import AvatarPose, CalibrationState, TrackingFrame
 from curituber.retarget.ik import (
+    estimate_finger_poses,
     hand_target_rotation,
     mp_world_to_gl,
     push_out_of_sphere,
@@ -42,9 +43,11 @@ from curituber.retarget.ik import (
     solve_aim_local,
     solve_limb_chain,
     solve_two_bone_ik,
+    split_axial_twist,
 )
 from curituber.retarget.skeleton import CANONICAL_BONES, DEFAULT_REST_DIRS
-from curituber.retarget.wrist_target import estimate_wrist_target_3d
+from curituber.retarget.smoothing import PoseTransitionConfig, PoseTransitionSmoother
+from curituber.retarget.wrist_target import estimate_hands_together_weight, estimate_wrist_target_3d
 
 
 @dataclass(frozen=True)
@@ -61,6 +64,7 @@ class RetargetConfig:
     limb_decay_s: float = 1.10
     head_keepout_radius: float = 0.125
     chest_keepout_radius: float = 0.145
+    transition: PoseTransitionConfig = field(default_factory=PoseTransitionConfig)
 
 
 @dataclass
@@ -107,11 +111,13 @@ class HumanoidRetargeter:
             "left": _ArmMemory(),
             "right": _ArmMemory(),
         }
+        self._smoother = PoseTransitionSmoother(self.config.transition)
 
     def reset(self) -> None:
         self._neutral_hip_y = None
         self._arm_mem["left"].reset()
         self._arm_mem["right"].reset()
+        self._smoother.reset()
 
     def _dir_if_visible(
         self,
@@ -326,8 +332,9 @@ class HumanoidRetargeter:
         idle_arm: np.ndarray,
         hand_det: bool,
         hand_w: np.ndarray,
-        hand_img: np.ndarray,
         openness: float,
+        ik_res: tuple[np.ndarray, float, bool] | None,
+        together_t: float = 0.0,
     ) -> None:
         vis = frame.pose_visibility
         clav_k, upper_k, lower_k = f"{side}Shoulder", f"{side}UpperArm", f"{side}LowerArm"
@@ -344,22 +351,6 @@ class HumanoidRetargeter:
         raw_u_dir = self._dir_if_visible(world_gl, vis, sh_i, el_i)
         raw_l_dir = self._dir_if_visible(world_gl, vis, el_i, wr_i)
 
-        ik_res = estimate_wrist_target_3d(
-            frame,
-            cal,
-            world_gl,
-            chest_world,
-            chest_center,
-            clav_sign,
-            hand_det,
-            hand_img,
-            hand_w,
-            el_i,
-            wr_i,
-            vis,
-            self.config.min_limb_visibility,
-            depth_filter=mem.depth_filter,
-        )
         if ik_res is None:
             mem.depth_filter.reset()
             mem.behind_head = False
@@ -384,6 +375,13 @@ class HumanoidRetargeter:
                     h_norm = normalize(local_hint)
                     if float(np.linalg.norm(h_norm)) > 1e-4:
                         elbow_hint = quat_rotate_vec(chest_world, h_norm)
+            if not behind_head and together_t > 0.01:
+                prayer_hint = quat_rotate_vec(
+                    chest_world,
+                    normalize(np.array([clav_sign * 0.55, -0.78, 0.32], dtype=np.float32)),
+                )
+                hint_w = 0.55 * together_t
+                elbow_hint = normalize((1.0 - hint_w) * elbow_hint + hint_w * prayer_hint)
             ik_u, ik_l = solve_two_bone_ik(shoulder_pos, wrist_target_3d, elbow_hint)
             raw_u_dir = (
                 normalize((1.0 - ik_blend) * raw_u_dir + ik_blend * ik_u)
@@ -423,13 +421,46 @@ class HumanoidRetargeter:
         rotations[lower_k] = l_rot
 
         if hand_det:
-            rotations[hand_k] = hand_target_rotation(
+            raw_hand = hand_target_rotation(
                 hand_w, lower_world, self._rest_dirs[hand_k], is_left=(side == "left")
             )
+            fa_twist, hand_rem = split_axial_twist(
+                raw_hand, self._rest_dirs[lower_k], fraction=0.50
+            )
+            rotations[lower_k] = quat_normalize(quat_mul(l_rot, fa_twist))
+            rotations[hand_k] = hand_rem
             curl_deg = (1.0 - float(openness)) * 70.0
             sign = -1.0 if side == "left" else 1.0
             rotations[fingers_k] = quat_from_axis_angle(
                 self._axis_z, sign * math.radians(curl_deg)
+            )
+            f_poses = estimate_finger_poses(hand_w)
+            relax = 1.0 - together_t if together_t > 0.01 and openness >= 0.40 else 1.0
+            for fname in ("Index", "Middle", "Ring", "Pinky"):
+                prox, dist, splay_deg = f_poses[fname]
+                q_flex = quat_from_axis_angle(
+                    self._axis_z, sign * math.radians(prox * relax * 78.0)
+                )
+                q_splay = quat_from_axis_angle(
+                    self._axis_y, sign * math.radians(splay_deg * relax)
+                )
+                rotations[f"{side}{fname}"] = quat_normalize(quat_mul(q_splay, q_flex))
+                rotations[f"{side}{fname}Tip"] = quat_from_axis_angle(
+                    self._axis_z, sign * math.radians(dist * relax * 92.0)
+                )
+            t_prox, t_dist, t_splay = f_poses["Thumb"]
+            thumb_axis = (
+                normalize(np.array([0.70, 0.35, -0.60], dtype=np.float32))
+                if side == "left"
+                else normalize(np.array([0.70, -0.35, 0.60], dtype=np.float32))
+            )
+            q_t_opp = quat_from_axis_angle(thumb_axis, math.radians(t_prox * relax * 65.0))
+            q_t_splay = quat_from_axis_angle(
+                self._axis_y, sign * math.radians(t_splay * relax)
+            )
+            rotations[f"{side}Thumb"] = quat_normalize(quat_mul(q_t_splay, q_t_opp))
+            rotations[f"{side}ThumbTip"] = quat_from_axis_angle(
+                thumb_axis, math.radians(t_dist * relax * 75.0)
             )
 
     def solve(
@@ -447,7 +478,7 @@ class HumanoidRetargeter:
             rotations["leftUpperArm"] = self._idle_left_arm
             rotations["rightUpperArm"] = self._idle_right_arm
             breath_y = 0.008 * math.sin(frame.timestamp_s * 2.0)
-            return AvatarPose(
+            raw_pose = AvatarPose(
                 root_translation=np.array([0.0, breath_y, 0.0], dtype=np.float32),
                 local_rotations=rotations,
                 mouth_open=frame.mouth_open_effective,
@@ -459,6 +490,7 @@ class HumanoidRetargeter:
                 right_hand_openness=0.0,
                 lower_body_blend=0.0,
             )
+            return self._smoother.update(raw_pose, frame.timestamp_s)
 
         world_gl = np.array([mp_world_to_gl(p) for p in frame.pose_world], dtype=np.float32)
         vis = frame.pose_visibility
@@ -476,9 +508,11 @@ class HumanoidRetargeter:
             hips_world, np.array([0.0, 0.36, 0.0], dtype=np.float32)
         )
 
-        for side, sh_i, el_i, wr_i, sh_elev_deg, idle_arm, hand_det, hand_w, hand_img, openness in (
+        together_t = estimate_hands_together_weight(frame, self.config.min_limb_visibility)
+        arm_specs = (
             (
                 "left",
+                1.0,
                 LEFT_SHOULDER,
                 LEFT_ELBOW,
                 LEFT_WRIST,
@@ -491,6 +525,7 @@ class HumanoidRetargeter:
             ),
             (
                 "right",
+                -1.0,
                 RIGHT_SHOULDER,
                 RIGHT_ELBOW,
                 RIGHT_WRIST,
@@ -501,7 +536,48 @@ class HumanoidRetargeter:
                 frame.right_hand_image,
                 frame.right_hand_openness,
             ),
-        ):
+        )
+        ik_targets: dict[str, tuple[np.ndarray, float, bool] | None] = {}
+        for side, sign, _, el_i, wr_i, _, _, hand_det, hand_w, hand_img, _ in arm_specs:
+            ik_targets[side] = estimate_wrist_target_3d(
+                frame,
+                cal,
+                world_gl,
+                chest_world,
+                chest_center,
+                sign,
+                hand_det,
+                hand_img,
+                hand_w,
+                el_i,
+                wr_i,
+                vis,
+                self.config.min_limb_visibility,
+                depth_filter=self._arm_mem[side].depth_filter,
+                together_t=together_t,
+            )
+
+        ik_l, ik_r = ik_targets["left"], ik_targets["right"]
+        if together_t > 0.01 and ik_l is not None and ik_r is not None and not (ik_l[2] or ik_r[2]):
+            # Unificar profundidad y centro lateral dejando una separación de palmas (~5 cm) para no atravesarse.
+            w_l = 1.0 if frame.left_hand_detected else 0.40
+            w_r = 1.0 if frame.right_hand_detected else 0.40
+            shared_mid = (w_l * ik_l[0] + w_r * ik_r[0]) / (w_l + w_r)
+            chest_right = quat_rotate_vec(chest_world, self._axis_x)
+            for side, sign, raw_ik in (("left", 1.0, ik_l), ("right", -1.0, ik_r)):
+                sym_pt = shared_mid + chest_right * (sign * 0.025)
+                blended_pt = (1.0 - together_t) * raw_ik[0] + together_t * sym_pt
+                ik_targets[side] = (blended_pt, max(raw_ik[1], together_t), False)
+
+        left_open = frame.left_hand_openness
+        right_open = frame.right_hand_openness
+        if together_t > 0.01 and max(left_open, right_open) >= 0.40:
+            peak_open = max(left_open, right_open)
+            left_open = max(left_open, peak_open * together_t)
+            right_open = max(right_open, peak_open * together_t)
+
+        for side, _, sh_i, el_i, wr_i, sh_elev_deg, idle_arm, hand_det, hand_w, _, _ in arm_specs:
+            openness = left_open if side == "left" else right_open
             self._solve_arm(
                 frame,
                 cal,
@@ -517,8 +593,9 @@ class HumanoidRetargeter:
                 idle_arm=idle_arm,
                 hand_det=hand_det,
                 hand_w=hand_w,
-                hand_img=hand_img,
                 openness=openness,
+                ik_res=ik_targets[side],
+                together_t=together_t,
             )
 
         leg_blend = float(np.clip(frame.posture.lower_body_blend, 0.0, 1.0))
@@ -553,7 +630,7 @@ class HumanoidRetargeter:
         rotations["eyeL"] = quat_from_euler_xyz_deg(-gy * 10.0, gx * 14.0, 0.0)
         rotations["eyeR"] = quat_from_euler_xyz_deg(-gy * 10.0, gx * 14.0, 0.0)
 
-        return AvatarPose(
+        raw_pose = AvatarPose(
             root_translation=root_trans,
             local_rotations=rotations,
             mouth_open=mouth,
@@ -565,3 +642,4 @@ class HumanoidRetargeter:
             right_hand_openness=frame.right_hand_openness,
             lower_body_blend=leg_blend,
         )
+        return self._smoother.update(raw_pose, frame.timestamp_s)

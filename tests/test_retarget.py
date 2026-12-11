@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 import numpy as np
+import pytest
 
 from curituber.core.math3d import quat_identity, quat_mul, quat_rotate_vec
 from curituber.core.topology import (
@@ -25,6 +26,7 @@ from curituber.core.topology import (
 from curituber.core.types import CalibrationState, PostureMode, PostureState, TrackingFrame
 from curituber.retarget.skeleton import resolve_bone_name
 from curituber.retarget.solver import HumanoidRetargeter
+from curituber.retarget.wrist_target import estimate_hands_together_weight
 
 
 def _make_tracking_frame(
@@ -197,6 +199,84 @@ def test_hand_palm_and_thumb_orientation_facing_camera() -> None:
     thumb_dir = quat_rotate_vec(q_arm, np.array([0.0, 0.0, 1.0], dtype=np.float32))
     assert np.allclose(palm_dir, [0.0, 0.0, 1.0], atol=0.1)  # Palma hacia cámara (+Z)
     assert np.allclose(thumb_dir, [-1.0, 0.0, 0.0], atol=0.1)  # Pulgar hacia adentro (-X)
+
+
+def test_hand_axial_twist_splits_between_forearm_and_wrist() -> None:
+    from curituber.core.math3d import quat_from_axis_angle
+    from curituber.retarget.ik import split_axial_twist
+
+    axis = np.array([1.0, 0.0, 0.0], dtype=np.float32)
+    q_flip = quat_from_axis_angle(axis, math.radians(160.0))
+    q_fa, q_hand = split_axial_twist(q_flip, axis, fraction=0.5)
+    # El producto conserva exactamente la orientación final, pero cada articulación gira la mitad.
+    combined = quat_mul(q_fa, q_hand)
+    assert abs(float(np.dot(combined, q_flip))) == pytest.approx(1.0, abs=1e-4)
+    fa_deg = 2.0 * math.degrees(math.acos(min(1.0, abs(float(q_fa[3])))))
+    hand_deg = 2.0 * math.degrees(math.acos(min(1.0, abs(float(q_hand[3])))))
+    assert fa_deg == pytest.approx(80.0, abs=0.5)
+    assert hand_deg == pytest.approx(80.0, abs=0.5)
+
+
+def test_individual_finger_curls_drive_peace_sign_independently() -> None:
+    retargeter = HumanoidRetargeter()
+    tf = _make_tracking_frame(raise_left_arm=True)
+    lh = np.zeros((21, 3), dtype=np.float32)
+    lh[0] = [0.0, 0.0, 0.0]
+    # Índice (5..8) y medio (9..12) completamente estirados hacia -Y (arriba en MP).
+    for base_x, chain in ((-0.025, (5, 6, 7, 8)), (0.0, (9, 10, 11, 12))):
+        for k, idx in enumerate(chain, start=1):
+            lh[idx] = [base_x, -0.04 * k, 0.0]
+    # Anular (13..16) y meñique (17..20) doblados hacia la palma (+Z en MP).
+    for base_x, (mcp, pip, dip, tip) in ((0.02, (13, 14, 15, 16)), (0.04, (17, 18, 19, 20))):
+        lh[mcp] = [base_x, -0.07, 0.0]
+        lh[pip] = [base_x, -0.07, 0.035]
+        lh[dip] = [base_x, -0.04, 0.035]
+        lh[tip] = [base_x, -0.02, 0.015]
+    # Pulgar (1..4) doblado cruzando hacia el meñique.
+    lh[1], lh[2], lh[3], lh[4] = [-0.03, -0.02, 0.0], [-0.04, -0.04, 0.01], [0.0, -0.05, 0.03], [0.03, -0.06, 0.02]
+
+    tf.left_hand_detected = True
+    tf.left_hand_world = lh
+    pose = retargeter.solve(tf)
+
+    def rot_deg(name: str) -> float:
+        q = pose.local_rotations[name]
+        return 2.0 * math.degrees(math.acos(min(1.0, abs(float(q[3])))))
+
+    assert rot_deg("leftIndex") < 18.0
+    assert rot_deg("leftMiddle") < 18.0
+    assert rot_deg("leftIndexTip") < 12.0
+    assert rot_deg("leftMiddleTip") < 12.0
+    assert rot_deg("leftRing") > 45.0
+    assert rot_deg("leftRingTip") > 55.0
+    assert rot_deg("leftPinky") > 45.0
+    assert rot_deg("leftPinkyTip") > 55.0
+    assert rot_deg("leftThumb") > 35.0
+    assert rot_deg("leftThumbTip") > 30.0
+
+
+def test_finger_splay_separates_v_sign_and_foreshortened_curl_closes_fist() -> None:
+    from curituber.retarget.ik import estimate_finger_poses
+
+    # Mano en V abierta: índice inclinado hacia pulgar (-X en MP) y medio hacia meñique (+X).
+    hw = np.zeros((21, 3), dtype=np.float32)
+    hw[0] = [0.0, 0.0, 0.0]
+    hw[5], hw[9], hw[13], hw[17] = [-0.03, -0.08, 0.0], [0.0, -0.085, 0.0], [0.025, -0.08, 0.0], [0.045, -0.075, 0.0]
+    # Índice hacia -X (splay positivo hacia pulgar) y medio hacia +X (splay negativo hacia meñique).
+    for k, idx in enumerate((6, 7, 8), start=1):
+        hw[idx] = [-0.03 - 0.015 * k, -0.08 - 0.025 * k, 0.0]
+    for k, idx in enumerate((10, 11, 12), start=1):
+        hw[idx] = [0.010 * k, -0.085 - 0.026 * k, 0.0]
+    # Anular cerrado con poca profundidad Z (escorzo mirando a cámara: punta pegada a la palma).
+    hw[14] = [0.025, -0.10, -0.01]
+    hw[15] = [0.025, -0.08, -0.015]
+    hw[16] = [0.025, -0.055, -0.005]
+    hw[18], hw[19], hw[20] = [0.045, -0.095, -0.01], [0.045, -0.075, -0.01], [0.045, -0.055, 0.0]
+    hw[1], hw[2], hw[3], hw[4] = [-0.03, -0.03, 0.0], [-0.05, -0.05, 0.0], [-0.07, -0.07, 0.0], [-0.09, -0.09, 0.0]
+
+    poses = estimate_finger_poses(hw)
+    assert poses["Index"][2] > poses["Middle"][2] + 10.0  # Apertura en V clara
+    assert poses["Ring"][0] > 0.70 and poses["Ring"][1] > 0.70  # Cierre completo pese al escorzo Z
 
 
 def test_clavicle_elevation_lifts_shoulders() -> None:
@@ -559,3 +639,129 @@ def test_crossed_chest_arms_engage_ik_without_nape_or_elbow_flip() -> None:
     assert float(wr[0]) >= 0.02   # Derecho cruza al frente hacia +X
     assert float(wr[2]) >= 0.10   # No se dispara hacia la nuca (-Z) al cruzar alto
     assert float(ul[2]) >= -0.25 and float(ur[2]) >= -0.25  # Codos no invierten hacia atrás
+
+
+def test_sudden_jump_smooth_transition_in_retargeter() -> None:
+    # Un salto instantáneo de pose (brazo abajo -> brazo levantado arriba) debe suavizarse
+    # progresivamente en varios frames en vez de teletransportarse de golpe en 1 frame.
+    def _quat_angle(a: np.ndarray, b: np.ndarray) -> float:
+        dot = min(1.0, abs(float(np.dot(a, b))))
+        return 2.0 * math.acos(dot)
+
+    rt = HumanoidRetargeter()
+    tf_down = _make_tracking_frame(raise_left_arm=False)
+    tf_down.pose_world[LEFT_ELBOW] = [0.22, 0.0, 0.0]
+    tf_down.pose_world[LEFT_WRIST] = [0.22, 0.35, 0.0]
+    tf_down.timestamp_s = 1.000
+    pose0 = rt.solve(tf_down)
+
+    tf_up = _make_tracking_frame(raise_left_arm=True)
+    tf_up.timestamp_s = 1.033
+    pose1 = rt.solve(tf_up)
+
+    # Salto bruto ~180° en 33ms: el suavizador limita el paso angular en vez de teletransportar.
+    step_angle = _quat_angle(
+        pose0.local_rotations["leftUpperArm"], pose1.local_rotations["leftUpperArm"]
+    )
+    assert 0.25 <= step_angle <= 0.65
+
+    # En frames siguientes converge suavemente hacia el brazo levantado (+Y)
+    rest_x = np.array([1.0, 0.0, 0.0], dtype=np.float32)
+    pose_final = pose1
+    for step in range(2, 16):
+        tf_step = _make_tracking_frame(raise_left_arm=True)
+        tf_step.timestamp_s = 1.000 + step * 0.033
+        pose_final = rt.solve(tf_step)
+    dir_final = quat_rotate_vec(pose_final.local_rotations["leftUpperArm"], rest_x)
+    assert float(dir_final[1]) >= 0.90
+
+    # Al perder pose_detected en el siguiente frame, no debe golpear en 1 frame hasta idle completo.
+    tf_lost = _make_tracking_frame(pose_detected=False)
+    tf_lost.timestamp_s = 1.000 + 16 * 0.033
+    pose_lost = rt.solve(tf_lost)
+    dir_lost = quat_rotate_vec(pose_lost.local_rotations["leftUpperArm"], rest_x)
+    assert float(dir_lost[1]) > 0.25
+
+
+def test_praying_and_clapping_hands_meet_symmetrically_in_front() -> None:
+    tf = _make_tracking_frame()
+    tf.image_aspect = 4.0 / 3.0
+    tf.pose_image[LEFT_SHOULDER] = [0.68, 0.55]
+    tf.pose_image[RIGHT_SHOULDER] = [0.32, 0.55]
+    tf.pose_image[LEFT_ELBOW] = [0.70, 0.75]
+    tf.pose_image[RIGHT_ELBOW] = [0.30, 0.75]
+    tf.pose_image[LEFT_WRIST] = [0.51, 0.62]
+    tf.pose_image[RIGHT_WRIST] = [0.49, 0.62]
+
+    # Pose world ruidoso con profundidades distintas para izquierda y derecha
+    tf.pose_world[LEFT_ELBOW] = [0.22, 0.05, -0.05]
+    tf.pose_world[RIGHT_ELBOW] = [-0.22, 0.05, -0.05]
+    tf.pose_world[LEFT_WRIST] = [0.06, -0.05, -0.10]
+    tf.pose_world[RIGHT_WRIST] = [-0.08, -0.05, -0.25]
+
+    # Ambas manos juntas en el centro del pecho, palmas verticales hacia adentro (pulgares al cuerpo)
+    hand_w = np.zeros((21, 3), dtype=np.float32)
+    hand_w[0] = [0.0, 0.08, 0.0]
+    hand_w[9] = [0.0, -0.02, 0.0]
+    hand_w[5] = [0.0, 0.0, 0.04]
+    hand_w[17] = [0.0, 0.0, -0.04]
+
+    tf.left_hand_detected = True
+    tf.right_hand_detected = True
+    tf.left_hand_world = hand_w.copy()
+    tf.right_hand_world = hand_w.copy()
+    tf.left_hand_openness = 0.85
+    tf.right_hand_openness = 0.30
+    tf.left_hand_image[0] = [0.505, 0.62]
+    tf.left_hand_image[9] = [0.505, 0.56]
+    tf.right_hand_image[0] = [0.495, 0.62]
+    tf.right_hand_image[9] = [0.495, 0.56]
+
+    pose = HumanoidRetargeter().solve(tf)
+    q_chest = quat_mul(
+        pose.local_rotations["hips"],
+        quat_mul(pose.local_rotations["spine"], pose.local_rotations["chest"]),
+    )
+    wrists = {}
+    palms = {}
+    for sign, side in ((1.0, "left"), (-1.0, "right")):
+        q_clav = quat_mul(q_chest, pose.local_rotations[f"{side}Shoulder"])
+        q_upper = quat_mul(q_clav, pose.local_rotations[f"{side}UpperArm"])
+        q_lower = quat_mul(q_upper, pose.local_rotations[f"{side}LowerArm"])
+        q_hand = quat_mul(q_lower, pose.local_rotations[f"{side}Hand"])
+        rest = np.array([sign, 0.0, 0.0], dtype=np.float32)
+        u_dir = quat_rotate_vec(q_upper, rest)
+        l_dir = quat_rotate_vec(q_lower, rest)
+        wrists[side] = np.array([sign * 0.18, 1.36, 0.0], dtype=np.float32) + u_dir * 0.26 + l_dir * 0.24
+        palms[side] = quat_rotate_vec(q_hand, np.array([0.0, -1.0, 0.0], dtype=np.float32))
+
+    wl, wr = wrists["left"], wrists["right"]
+    assert 0.015 <= float(wl[0]) <= 0.055
+    assert -0.055 <= float(wr[0]) <= -0.015
+    assert float(wl[2]) >= 0.16 and float(wr[2]) >= 0.16
+    assert abs(float(wl[2]) - float(wr[2])) <= 0.03
+    assert abs(float(wl[1]) - float(wr[1])) <= 0.03
+    # Palma izquierda mira hacia -X (mano derecha) y palma derecha hacia +X (mano izquierda)
+    assert float(palms["left"][0]) <= -0.75
+    assert float(palms["right"][0]) >= 0.75
+
+
+@pytest.mark.parametrize(
+    ("left_x", "right_x", "expected"),
+    [
+        (0.53, 0.47, 1.0),  # Palmas en contacto, agrandadas por estar más cerca de la cámara
+        (0.60, 0.40, 0.0),  # Separadas
+        (0.46, 0.54, 0.0),  # Cruzadas: juntarlas descruzaría los brazos
+    ],
+)
+def test_hands_together_weight_needs_contact_without_crossing(
+    left_x: float, right_x: float, expected: float
+) -> None:
+    tf = _make_tracking_frame()
+    tf.image_aspect = 4.0 / 3.0
+    tf.pose_image[LEFT_SHOULDER] = [0.64, 0.45]
+    tf.pose_image[RIGHT_SHOULDER] = [0.36, 0.45]
+    tf.left_hand_detected = tf.right_hand_detected = True
+    tf.left_hand_image[[0, 9]] = [[left_x, 0.70], [left_x, 0.60]]
+    tf.right_hand_image[[0, 9]] = [[right_x, 0.70], [right_x, 0.60]]
+    assert estimate_hands_together_weight(tf, 0.35) == pytest.approx(expected, abs=0.05)

@@ -36,11 +36,31 @@ _JOINT_GLOBAL_POS: dict[str, tuple[float, float, float]] = {
     "leftLowerArm": (0.44, 1.355, 0.0),
     "leftHand": (0.68, 1.355, 0.0),
     "leftFingers": (0.76, 1.355, 0.0),
+    "leftThumb": (0.70, 1.355, 0.042),
+    "leftThumbTip": (0.725, 1.355, 0.062),
+    "leftIndex": (0.76, 1.355, 0.030),
+    "leftIndexTip": (0.798, 1.355, 0.030),
+    "leftMiddle": (0.765, 1.355, 0.010),
+    "leftMiddleTip": (0.806, 1.355, 0.010),
+    "leftRing": (0.76, 1.355, -0.010),
+    "leftRingTip": (0.798, 1.355, -0.010),
+    "leftPinky": (0.755, 1.355, -0.030),
+    "leftPinkyTip": (0.786, 1.355, -0.030),
     "rightShoulder": (-0.055, 1.365, 0.0),
     "rightUpperArm": (-0.18, 1.355, 0.0),
     "rightLowerArm": (-0.44, 1.355, 0.0),
     "rightHand": (-0.68, 1.355, 0.0),
     "rightFingers": (-0.76, 1.355, 0.0),
+    "rightThumb": (-0.70, 1.355, 0.042),
+    "rightThumbTip": (-0.725, 1.355, 0.062),
+    "rightIndex": (-0.76, 1.355, 0.030),
+    "rightIndexTip": (-0.798, 1.355, 0.030),
+    "rightMiddle": (-0.765, 1.355, 0.010),
+    "rightMiddleTip": (-0.806, 1.355, 0.010),
+    "rightRing": (-0.76, 1.355, -0.010),
+    "rightRingTip": (-0.798, 1.355, -0.010),
+    "rightPinky": (-0.755, 1.355, -0.030),
+    "rightPinkyTip": (-0.786, 1.355, -0.030),
     "leftUpperLeg": (0.10, 0.88, 0.0),
     "leftLowerLeg": (0.10, 0.48, 0.0),
     "leftFoot": (0.10, 0.07, 0.0),
@@ -156,8 +176,27 @@ def _populate_mannequin_parts(mb: _MeshBuilder) -> None:
         mb.add_box((sign * 0.31, 1.355, 0.0), (0.24, 0.085, 0.085), col, f"{side}UpperArm")
         mb.add_box((sign * 0.56, 1.355, 0.0), (0.22, 0.075, 0.075), col, f"{side}LowerArm")
         mb.add_box((sign * 0.72, 1.355, 0.0), (0.09, 0.045, 0.085), skin_col, f"{side}Hand")
-        mb.add_box((sign * 0.80, 1.355, 0.0), (0.075, 0.032, 0.075), accent_front, f"{side}Fingers")
-        mb.add_box((sign * 0.72, 1.355, 0.055), (0.04, 0.03, 0.04), skin_col, f"{side}Hand")
+        for fname, z_off, flen in (
+            ("Index", 0.030, 0.074),
+            ("Middle", 0.010, 0.080),
+            ("Ring", -0.010, 0.074),
+            ("Pinky", -0.030, 0.062),
+        ):
+            half = 0.5 * flen
+            mb.add_box(
+                (sign * (0.76 + 0.5 * half), 1.355, z_off),
+                (half, 0.024, 0.016),
+                accent_front,
+                f"{side}{fname}",
+            )
+            mb.add_box(
+                (sign * (0.76 + 1.5 * half), 1.355, z_off),
+                (half, 0.020, 0.014),
+                accent_front,
+                f"{side}{fname}Tip",
+            )
+        mb.add_box((sign * 0.712, 1.355, 0.052), (0.028, 0.026, 0.024), skin_col, f"{side}Thumb")
+        mb.add_box((sign * 0.738, 1.355, 0.068), (0.026, 0.022, 0.020), skin_col, f"{side}ThumbTip")
 
     # Piernas y pies (-Y, pie apuntando hacia +Z)
     for sign, side in ((1.0, "left"), (-1.0, "right")):
