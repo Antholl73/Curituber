@@ -87,6 +87,22 @@ def test_busy_background_is_not_mistaken_for_a_flat_one() -> None:
     assert flat_background_color(noise) is None
 
 
+def test_decontaminate_edges_removes_opaque_white_halo_on_flat_background() -> None:
+    from curituber.avatar.matting import decontaminate_edges
+
+    rgb = np.full((80, 80, 3), 255, dtype=np.uint8)
+    alpha = np.zeros((80, 80), dtype=np.float32)
+    # Bloque oscuro (40, 30, 25) rodeado por un halo blanco de 3 px que IS-Net dejó opaco (alpha=0.95).
+    alpha[15:65, 15:65] = 0.95
+    rgb[18:62, 18:62] = (40, 30, 25)
+    # Detalle blanco genuino en el interior (ej. camisa/ojo): debe mantenerse blanco.
+    rgb[34:46, 34:46] = (250, 250, 250)
+
+    cleaned = decontaminate_edges(rgb, alpha, background=np.array([255, 255, 255]))
+    assert int(cleaned[16, 40].max()) < 90  # Halo blanco exterior reemplazado por el color oscuro
+    assert int(cleaned[40, 40].min()) > 235  # Blanco interior intacto
+
+
 # --- Pose ----------------------------------------------------------------------------------
 
 
@@ -160,29 +176,44 @@ def test_editor_drags_one_point_and_right_click_hides_it() -> None:
 
 
 def test_editor_hand_zoom_mode_edits_and_persists_finger_tips(tmp_path: Path) -> None:
-    from curituber.avatar.pose_points import finger_tips_in_crop
+    from curituber.avatar.pose_points import finger_tips_in_crop, hand_guides_in_crop
 
     pts = to_manual(_keypoints(), (0.0, 0.0, 1.0, 1.0))
     pts["indice izq"] = (0.82, 0.62)
+    pts["base indice izq"] = (0.78, 0.59)
+    pts["base pulgar izq"] = (0.76, 0.56)
+    pts["medio pulgar izq"] = (0.78, 0.53)
+    pts["pulgar izq"] = (0.80, 0.50)
     model = PointsModel(pts)
     assert model.mode == "body" and model.viewport() == (0.0, 0.0, 1.0, 1.0)
 
     assert model.cycle_mode() == "left_hand"
+    # Muñeca + 11 puntos de dedos (base+punta en 4 dedos y base+medio+punta en pulgar).
+    assert len(model.active_points()) == 12
     vx, vy, vw, vh = model.viewport(1.0)
     assert vw < 0.6 and vh < 0.6  # Vista con zoom real sobre la mano izquierda
     model.update(0.82, 0.62, left=True, right=False, pick_radius=0.04)
     model.update(0.85, 0.66, left=True, right=False, pick_radius=0.04)
     model.update(0.85, 0.66, left=False, right=False, pick_radius=0.04)
+    model.update(0.78, 0.53, left=True, right=False, pick_radius=0.04)
+    model.update(0.79, 0.52, left=True, right=False, pick_radius=0.04)
+    model.update(0.79, 0.52, left=False, right=False, pick_radius=0.04)
 
     saved = model.result()
     assert saved["indice izq"] == (0.85, 0.66)
+    assert saved["medio pulgar izq"] == (0.79, 0.52)
     img = tmp_path / "char.png"
     Image.new("RGB", (8, 8), "red").save(img)
     store_points(img, saved, tmp_path)
     reloaded = propose_points(img, cache_dir=tmp_path)
     assert reloaded["indice izq"] == pytest.approx((0.85, 0.66))
+    assert reloaded["base indice izq"] == pytest.approx((0.78, 0.59))
+    assert reloaded["medio pulgar izq"] == pytest.approx((0.79, 0.52))
     in_crop = finger_tips_in_crop(reloaded, (0.25, 0.0, 0.50, 1.0))
     assert in_crop["left"]["Index"] == pytest.approx((1.0, 0.66))
+    guides = hand_guides_in_crop(reloaded, (0.25, 0.0, 0.50, 1.0))
+    assert set(guides["left"]["Thumb"]) == {"base", "mid", "tip"}
+    assert set(guides["left"]["Index"]) == {"base", "tip"}
 
 
 # --- Avisos --------------------------------------------------------------------------------

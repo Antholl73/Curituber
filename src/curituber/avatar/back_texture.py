@@ -187,7 +187,9 @@ def build_dual_texture_atlas(
         arms = np.isin(parts.labels, ARMS)
         source = erase_arms_from_torso(front_rgba, alpha, arms, parts.behind_arms)
     back_rgba = synthesize_back_rgba(source, alpha, layout)
-    # Hornear fondo ligeramente extendido en ambas mitades evitando bordes con halo
-    front_rgb = decontaminate_edges(front_rgba[:, :, :3], alpha, iters=6)
-    clean_front = np.dstack([front_rgb, front_rgba[:, :, 3]])
-    return np.concatenate([clean_front, back_rgba], axis=1)
+    # Hornear fondo ligeramente extendido y alpha opaco (255) para sellar la costura frente/espalda.
+    front_rgb = decontaminate_edges(front_rgba[:, :, :3], alpha, iters=8)
+    opaque = np.full(alpha.shape, 255, dtype=np.uint8)
+    clean_front = np.dstack([front_rgb, opaque])
+    clean_back = np.dstack([back_rgba[:, :, :3], opaque])
+    return np.concatenate([clean_front, clean_back], axis=1)

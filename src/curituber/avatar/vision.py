@@ -31,7 +31,7 @@ from curituber.avatar.parts import L_ARM, R_ARM
 from curituber.avatar.pose_points import (
     Box,
     CHIN_LANDMARK,
-    FINGER_POINT_MAP,
+    HAND_POINT_MAP,
     ManualPoints,
     apply_manual,
     to_manual,
@@ -205,7 +205,7 @@ class _Cutout:
             pose = apply_manual(pose, self.crop_box, manual)
         bones = bone_pixels(pose, self.alpha.shape)
         alpha = repair_interior(self.rgb, self.alpha, self.background, bones)
-        rgb = decontaminate_edges(self.rgb, alpha)
+        rgb = decontaminate_edges(self.rgb, alpha, background=self.background)
         rgba = np.dstack([rgb, np.clip(alpha * 255.0, 0.0, 255.0).astype(np.uint8)])
         return CharacterView(rgba, alpha, pose, self.crop_box)
 
@@ -224,8 +224,8 @@ def detect_points(image_path: Path, *, isnet_path: Path, pose_path: Path) -> Man
             layout = refine_chin_from_profiles(layout, views.front.alpha, views.sides)
         pose[CHIN_LANDMARK] = (layout.nose_xy[0], layout.chin_y, 1.0)
         bx, by, bw, bh = front_cut.crop_box
-        key_by_side = {
-            (side, fname): key for key, (side, fname) in FINGER_POINT_MAP.items()
+        key_by_role = {
+            (side, fname, role): key for key, (side, fname, role) in HAND_POINT_MAP.items()
         }
         for part, limb_name, side in (
             (L_ARM, LEFT_ARM_LIMB, "left"),
@@ -236,8 +236,15 @@ def detect_points(image_path: Path, *, isnet_path: Path, pose_path: Path) -> Man
             found = detect_hand_fingers(views.front.alpha, layout, part)
             if found:
                 for spec in found:
-                    u, v = spec.tip_uv
-                    finger_pts[key_by_side[(side, spec.name)]] = (bx + u * bw, by + v * bh)
+                    role_uvs = (
+                        ("base", spec.base_uv),
+                        ("mid", spec.mid_uv),
+                        ("tip", spec.tip_uv),
+                    )
+                    for role, (u, v) in role_uvs:
+                        key = key_by_role.get((side, spec.name, role))
+                        if key is not None:
+                            finger_pts[key] = (bx + u * bw, by + v * bh)
     manual = to_manual(pose, front_cut.crop_box)
     manual.update(finger_pts)
     return manual

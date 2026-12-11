@@ -24,12 +24,30 @@ def has_usable_alpha(rgba: np.ndarray) -> bool:
     return transparent_frac >= 0.05 and solid_frac >= 0.03
 
 
-def decontaminate_edges(rgb: np.ndarray, alpha: np.ndarray, iters: int = 8) -> np.ndarray:
-    """Extiende colores del frente hacia píxeles semitransparentes para evitar halos en bordes."""
+def decontaminate_edges(
+    rgb: np.ndarray,
+    alpha: np.ndarray,
+    iters: int = 8,
+    *,
+    background: np.ndarray | None = None,
+) -> np.ndarray:
+    """Extiende colores del frente hacia los bordes para evitar halos del color del fondo."""
     h, w = alpha.shape
     out = rgb.astype(np.float32)
+    solid = (alpha >= 0.72).astype(np.uint8)
     # Se descarta también el filo opaco: suele traer mezclado el color del fondo.
-    valid = cv2.erode((alpha >= 0.72).astype(np.uint8), np.ones((5, 5), np.uint8)) > 0
+    valid = cv2.erode(solid, np.ones((5, 5), np.uint8)) > 0
+    if background is not None and np.any(valid):
+        bg = np.asarray(background, dtype=np.float32)
+        deep = cv2.erode(solid, np.ones((9, 9), np.uint8)) > 0
+        rim_band = valid & ~deep
+        bg_dist = np.abs(out - bg).max(axis=2)
+        # En fondos lisos (p. ej. blanco JPEG), el halo de IS-Net puede superar 2 px;
+        # si la prenda real es blanca, el interior (`deep`) la vuelve a propagar blanca.
+        cleaned = valid & ~(rim_band & (bg_dist <= 65.0))
+        if np.any(cleaned):
+            valid = cleaned
+            iters = max(iters, 10)
     if not np.any(valid):
         valid = alpha >= 0.72
     if not np.any(valid):

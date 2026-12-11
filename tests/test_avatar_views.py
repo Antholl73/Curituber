@@ -404,6 +404,13 @@ def test_avatar_from_views_is_a_valid_mesh(avatar: tuple[RiggedCharacterMesh, np
     assert mesh.uvs.min() >= 0.0 and mesh.uvs.max() <= 1.0
     assert max(atlas.shape) <= 4096
 
+    # Toda la costura frente/espalda debe muestrear alpha=255 (sin grietas ni halos en el canto).
+    h, w = atlas.shape[:2]
+    rim = (np.abs(mesh.positions[:, 2]) < 0.002) & (np.abs(mesh.normals[:, 2]) < 0.10)
+    assert int(rim.sum()) > 50
+    at = np.clip((mesh.uvs[rim] * (w, h)).astype(int), 0, (w - 1, h - 1))
+    assert int(atlas[at[:, 1], at[:, 0], 3].min()) == 255
+
 
 def test_chin_detector_finds_profile_overhang_and_head_is_welded_to_torso(
     avatar: tuple[RiggedCharacterMesh, np.ndarray],

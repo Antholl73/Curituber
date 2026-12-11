@@ -33,8 +33,8 @@ def bleed_colors(rgba: np.ndarray) -> np.ndarray:
     """
     solid = rgba[:, :, 3] >= 230
     # El filo trae algo de fondo mezclado; las piezas muy finas se respetan enteras.
-    core = ndimage.binary_erosion(solid, iterations=2)
-    thin = solid & ~ndimage.binary_dilation(core, iterations=4)
+    core = ndimage.binary_erosion(solid, iterations=3)
+    thin = solid & ~ndimage.binary_dilation(core, iterations=5)
     solid = core | thin
     if not solid.any():
         return rgba[:, :, :3]
@@ -62,7 +62,6 @@ class ViewsPainter:
         """`sides` relaciona 'left'/'right' con la imagen RGBA del perfil y sus medidas."""
         self._body = body
         self._front = bleed_colors(front_rgba)
-        self._alpha = front_rgba[:, :, 3]
         self._back = bleed_colors(back_rgba)
         self._alignment = alignment
         self._sides = {name: (bleed_colors(rgba), p) for name, (rgba, p) in sides.items()}
@@ -100,7 +99,8 @@ class ViewsPainter:
         if self._sides and (sheet.part in (HEAD, TORSO) or sheet.part in LEGS):
             color = self._add_sides(color, sheet, chart, turn, soft)
 
-        alpha = np.full(u.shape, 255, np.uint8) if sheet.is_covered else _sample(self._alpha, u, v)
+        # La malla 3D ya viene contorneada a la silueta: mantener alpha=255 sella la costura frente/espalda.
+        alpha = np.full(u.shape, 255, dtype=np.uint8)
         x, y = self._charts.add(np.dstack([np.clip(color, 0, 255).astype(np.uint8), alpha]))
         return chart.texel_xy + (x, y)
 
