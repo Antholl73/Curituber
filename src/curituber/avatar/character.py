@@ -9,6 +9,7 @@ from curituber.avatar.body_grid import BodyGrid, sample_body
 from curituber.avatar.character_views import CharacterViews
 from curituber.avatar.landmarks import CharacterLayout
 from curituber.avatar.mesh_builder import RiggedCharacterMesh, assemble_character
+from curituber.avatar.pose_points import ManualHandGuides
 from curituber.avatar.sculpt import DualPainter, TypicalShaper
 from curituber.avatar.side_profile import SideProfile
 from curituber.avatar.view_align import BackAlignment
@@ -25,7 +26,7 @@ def build_from_image(
     layout: CharacterLayout,
     body: BodyGrid,
     *,
-    manual_fingers: dict[str, dict[str, tuple[float, float]]] | None = None,
+    manual_fingers: ManualHandGuides | None = None,
 ) -> tuple[RiggedCharacterMesh, np.ndarray]:
     """Personaje a partir de una sola imagen: grosor típico y espalda inventada."""
     atlas = build_dual_texture_atlas(rgba, alpha, layout, parts=body.parts)
@@ -47,7 +48,7 @@ def build_from_views(
     layout: CharacterLayout,
     body: BodyGrid,
     *,
-    manual_fingers: dict[str, dict[str, tuple[float, float]]] | None = None,
+    manual_fingers: ManualHandGuides | None = None,
 ) -> tuple[RiggedCharacterMesh, np.ndarray]:
     """Personaje a partir de varias vistas: grosor, espalda y costados reales."""
     front, back = views.front, views.back

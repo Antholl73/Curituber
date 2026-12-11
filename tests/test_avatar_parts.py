@@ -280,7 +280,66 @@ def test_open_hand_fingers_build_volumetric_3d_capsules() -> None:
     assert float(fmesh.positions[:, 1].max() - fmesh.positions[:, 1].min()) > 0.012
     assert fmesh.knuckles["leftThumb"][2] > fmesh.knuckles["leftIndex"][2] > fmesh.knuckles["leftPinky"][2]
     assert fmesh.knuckles["leftMiddleTip"][0] > fmesh.knuckles["leftMiddle"][0]
+    # El pulgar tiene una ligera caída palmar (-Y) respecto al plano del índice para no quedar plano.
+    assert fmesh.knuckles["leftThumbTip"][1] < fmesh.knuckles["leftIndexTip"][1]
     assert np.allclose(fmesh.weights.sum(axis=1), 1.0, atol=1e-4)
     assert np.allclose(np.linalg.norm(fmesh.normals, axis=1), 1.0, atol=1e-3)
     used_bones = {CANONICAL_BONES[j] for j in np.unique(fmesh.joints[fmesh.weights > 0.25])}
     assert expected_bones <= used_bones
+
+    # Con cápsulas de dedos activas, la palma no debe llevar peso de `leftFingers` (evita doblez doble).
+    from curituber.avatar.skinning import pose_limb
+
+    palm_xy = np.array([layout.to_world_xy(pts[LEFT_WRIST][0] / img_w, pts[LEFT_WRIST][1] / img_h)])
+    posed_caps = pose_limb(
+        L_ARM, palm_xy, np.array([2.7]), np.array([0.04]), layout, rest, has_finger_capsules=True
+    )
+    lf_idx = CANONICAL_BONES.index("leftFingers")
+    assert float((posed_caps.weights * (posed_caps.joints == lf_idx)).sum()) == 0.0
+
+    # Todos los nudillos y raíces enterradas deben quedar dentro del ancho real de la palma (sin dedos flotando).
+    for spec in specs:
+        if spec.name != "Thumb":
+            assert spec.radius_m <= 0.011
+        else:
+            assert spec.radius_m <= 0.0125
+    by_name = {s.name: s for s in specs}
+    assert by_name["Pinky"].base_local[1] < by_name["Ring"].base_local[1] < by_name["Middle"].base_local[1] < by_name["Index"].base_local[1]
+    # En una mano en abanico, las bases de meñique e índice deben ser más estrechas que las puntas (ancladas en la palma).
+    base_span = by_name["Index"].base_local[1] - by_name["Pinky"].base_local[1]
+    tip_span = by_name["Index"].tip_local[1] - by_name["Pinky"].tip_local[1]
+    assert base_span < tip_span
+
+    # La raíz enterrada (anillo 0) de cada dedo debe cerrarse hacia dentro de la palma, nunca abierta.
+    rings = fmesh.positions.reshape(5, 14, 13, 3)
+    for fi in range(5):
+        r0_spread = float(np.linalg.norm(rings[fi, 0] - rings[fi, 0].mean(axis=0), axis=1).max())
+        r2_spread = float(np.linalg.norm(rings[fi, 2] - rings[fi, 2].mean(axis=0), axis=1).max())
+        assert r0_spread < 0.25 * r2_spread
+
+    # `palm_trim_mask` debe conservar entera la membrana entre índice y pulgar sin morder un hueco
+    # y recortar limpiamente el sobrante del pulgar 2D fuera de su base.
+    from curituber.avatar.hand_rig import palm_trim_mask
+
+    wx_r, wy_r, _ = rest["leftHand"]
+    ix_b, th_b, th_t = by_name["Index"].base_local, by_name["Thumb"].base_local, by_name["Thumb"].tip_local
+    web_pt = (0.5 * (ix_b[0] + th_b[0]) - 0.004, 0.5 * (ix_b[1] + th_b[1]))
+    thumb_mid_pt = (0.5 * (th_b[0] + th_t[0]), 0.5 * (th_b[1] + th_t[1]))
+    test_pts = np.array(
+        [[wx_r + web_pt[0], wy_r + web_pt[1]], [wx_r + thumb_mid_pt[0], wy_r + thumb_mid_pt[1]]],
+        dtype=np.float64,
+    )
+    dummy_mask = np.zeros((2, 2), dtype=bool)
+    dummy_mask[0, 0] = True
+    dummy_mask[0, 1] = True
+    trimmed = palm_trim_mask(
+        dummy_mask,
+        test_pts,
+        np.array([2.4, 2.4]),
+        np.array([0.04, 0.04]),
+        L_ARM,
+        rest,
+        specs,
+    )
+    assert bool(trimmed[0, 0]) is True  # Membrana pulgar-índice intacta (sin hueco)
+    assert bool(trimmed[0, 1]) is False  # Silueta 2D del pulgar recortada limpiamente

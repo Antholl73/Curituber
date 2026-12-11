@@ -16,6 +16,7 @@ from curituber.avatar.hand_rig import (
 )
 from curituber.avatar.landmarks import CharacterLayout
 from curituber.avatar.parts import ARMS, HEAD, L_ARM, L_LEG, LEGS, R_ARM, R_LEG, TORSO
+from curituber.avatar.pose_points import ManualHandGuides
 from curituber.avatar.rest_skeleton import Joint, fit_rest_skeleton
 from curituber.avatar.sculpt import Painter, Shaper, Sheet
 from curituber.avatar.skinning import (
@@ -61,7 +62,7 @@ class _MeshBuilder:
         painter: Painter,
         *,
         front_alpha: np.ndarray | None = None,
-        manual_fingers: dict[str, dict[str, tuple[float, float]]] | None = None,
+        manual_fingers: ManualHandGuides | None = None,
     ) -> None:
         self._body = body
         self._layout = layout
@@ -97,13 +98,26 @@ class _MeshBuilder:
         smooth = cv2.blur(raw, (5, 5)) / np.maximum(known, 1e-6)
         return np.where(known > 0.0, smooth, 0.0)[mask]
 
-    def _pose(self, part: int, mask: np.ndarray) -> tuple[PosedPart, np.ndarray | None]:
+    def _pose(
+        self, part: int, mask: np.ndarray, *, has_finger_capsules: bool = False
+    ) -> tuple[PosedPart, np.ndarray | None]:
         xy = np.stack([self._body.x[mask], self._body.y[mask]], axis=1).astype(np.float64)
         if part in (HEAD, TORSO):
             return pose_trunk(part, xy, self._layout, self._rest), None
         progress = self._limb_progress(part, mask)
         reach = self._body.parts.reach[mask] * self._body.cell_m
-        return pose_limb(part, xy, progress, reach, self._layout, self._rest), progress
+        return (
+            pose_limb(
+                part,
+                xy,
+                progress,
+                reach,
+                self._layout,
+                self._rest,
+                has_finger_capsules=has_finger_capsules,
+            ),
+            progress,
+        )
 
     def _add_sheet(
         self,
@@ -114,13 +128,14 @@ class _MeshBuilder:
         is_back: bool = False,
         is_covered: bool = False,
         pronation: float = 0.0,
+        has_finger_capsules: bool = False,
     ) -> None:
         triangles = grid_triangles(mask)
         if not len(triangles):
             return
         if is_back:
             triangles = triangles[:, [0, 2, 1]]
-        posed, progress = self._pose(part, mask)
+        posed, progress = self._pose(part, mask, has_finger_capsules=has_finger_capsules)
         positions = np.column_stack([posed.xy, z[mask]]).astype(np.float32)
         normals = smooth_normals(positions, triangles)
         # En el canto las dos caras comparten normal, o la luz marcaría la costura.
@@ -176,18 +191,18 @@ class _MeshBuilder:
             reach_own = self._body.parts.reach[own] * self._body.cell_m
             pronation = hand_pronation_angle(part, posed_own.xy, prog_own, reach_own, self._rest)
             side = "left" if part == L_ARM else "right"
-            side_tips = self._manual_fingers.get(side)
-            if abs(pronation) > 1e-4 or side_tips:
+            side_guides = self._manual_fingers.get(side)
+            if abs(pronation) > 1e-4 or side_guides:
                 hi_alpha = (
                     self._front_alpha
                     if self._front_alpha is not None
                     else self._body.fg.astype(np.float32)
                 )
-                fingers = detect_hand_fingers(hi_alpha, self._layout, part, manual_tips=side_tips)
+                fingers = detect_hand_fingers(hi_alpha, self._layout, part, manual_guides=side_guides)
                 if fingers is not None:
                     if abs(pronation) < 1e-4:
                         pronation = float(np.pi * 0.5)
-                    posed_m, prog_m = self._pose(part, mask)
+                    posed_m, prog_m = self._pose(part, mask, has_finger_capsules=True)
                     assert prog_m is not None
                     reach_m = self._body.parts.reach[mask] * self._body.cell_m
                     mask = palm_trim_mask(mask, posed_m.xy, prog_m, reach_m, part, self._rest, fingers)
@@ -208,10 +223,13 @@ class _MeshBuilder:
             away = cv2.distanceTransform((~own).astype(np.uint8), cv2.DIST_L2, 5)
             sunk = 1.0 - _JOINT_SUNK * np.clip(away / _JOINT_SUNK_CELLS, 0.0, 1.0)
             front, back = front * sunk, back * sunk
-        self._add_sheet(part, mask, front, pronation=pronation)
+        has_caps = fingers is not None
+        self._add_sheet(part, mask, front, pronation=pronation, has_finger_capsules=has_caps)
         if hidden.any():
             self._add_sheet(part, hidden, front - 0.004, is_covered=True)
-        self._add_sheet(part, whole, back, is_back=True, pronation=pronation)
+        self._add_sheet(
+            part, whole, back, is_back=True, pronation=pronation, has_finger_capsules=has_caps
+        )
         if fingers is not None:
             self._add_finger_capsules(part, fingers, pronation)
 
@@ -230,7 +248,7 @@ def assemble_character(
     painter: Painter,
     *,
     front_alpha: np.ndarray | None = None,
-    manual_fingers: dict[str, dict[str, tuple[float, float]]] | None = None,
+    manual_fingers: ManualHandGuides | None = None,
 ) -> RiggedCharacterMesh:
     """Monta la malla riggeada en pose T; al terminar, `painter.atlas` es su textura."""
     builder = _MeshBuilder(

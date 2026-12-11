@@ -10,8 +10,8 @@ import numpy as np
 
 from curituber.avatar.pose_points import (
     EDITABLE_POINTS,
-    FINGER_EDITABLE_POINTS,
-    FINGER_POINT_MAP,
+    HAND_EDITABLE_POINTS,
+    HAND_POINT_MAP,
     ManualPoints,
 )
 from curituber.render.video_quad import TexturedQuadRenderer
@@ -20,8 +20,9 @@ from curituber.render.window import GlfwWindow
 _MIN_VIEW, _MAX_VIEW = 480, 900  # Lado mayor de la ventana, en píxeles
 _BACKDROP = 110.0
 _PICK_RADIUS = 0.04  # Distancia máxima al cursor para agarrar un punto (fracción de vista)
+_HAND_PICK_RADIUS = 0.026
 _MODES = ("body", "left_hand", "right_hand")
-_MODE_LABELS = {"body": "Cuerpo", "left_hand": "Mano izq (dedos)", "right_hand": "Mano der (dedos)"}
+_MODE_LABELS = {"body": "Cuerpo", "left_hand": "Mano izq (11 pts)", "right_hand": "Mano der (11 pts)"}
 _BONES = (
     ("nariz", "menton"),
     ("hombro izq", "hombro der"),
@@ -54,25 +55,98 @@ _DEFAULT_FIGURE: dict[str, tuple[float, float]] = {
     "tobillo izq": (0.57, 0.92),
     "tobillo der": (0.43, 0.92),
 }
-_FINGER_FAN_ANGLES = {"Thumb": 38.0, "Index": 14.0, "Middle": 0.0, "Ring": -14.0, "Pinky": -28.0}
-_FINGER_FAN_LEN = {"Thumb": 0.46, "Index": 0.62, "Middle": 0.66, "Ring": 0.60, "Pinky": 0.50}
+# Plantilla anatómica relativa a (along, across) del antebrazo en fracciones de `flen`.
+_HAND_TEMPLATE: dict[tuple[str, str], tuple[float, float]] = {
+    ("Thumb", "base"): (0.11, 0.13),
+    ("Thumb", "mid"): (0.27, 0.24),
+    ("Thumb", "tip"): (0.42, 0.30),
+    ("Index", "base"): (0.31, 0.12),
+    ("Index", "tip"): (0.61, 0.15),
+    ("Middle", "base"): (0.33, 0.03),
+    ("Middle", "tip"): (0.66, 0.03),
+    ("Ring", "base"): (0.31, -0.05),
+    ("Ring", "tip"): (0.60, -0.07),
+    ("Pinky", "base"): (0.27, -0.13),
+    ("Pinky", "tip"): (0.50, -0.17),
+}
+_SHORT_HAND_LABELS: dict[str, str] = {
+    "muneca": "mun",
+    "base pulgar": "b.pul",
+    "medio pulgar": "m.pul",
+    "pulgar": "pul",
+    "base indice": "b.ind",
+    "indice": "ind",
+    "base medio": "b.med",
+    "medio": "med",
+    "base anular": "b.anu",
+    "anular": "anu",
+    "base menique": "b.men",
+    "menique": "men",
+}
 
 
-def _default_finger_pos(
-    elbow: tuple[float, float], wrist: tuple[float, float], side: str, fname: str
-) -> tuple[float, float]:
-    """Coloca una punta de dedo orientativa desde la muñeca siguiendo el antebrazo."""
+def _hand_basis(
+    elbow: tuple[float, float], wrist: tuple[float, float], side: str
+) -> tuple[float, float, float, float, float]:
+    """Devuelve `(flen, ux, uy, px, py)` en coords de imagen (+px/+py hacia pulgar)."""
     dx, dy = wrist[0] - elbow[0], wrist[1] - elbow[1]
     flen = max(0.03, math.hypot(dx, dy))
     ux, uy = dx / flen, dy / flen
-    # Vector hacia el pulgar (+Y en pose T, que apunta hacia afuera/arriba en imagen +Y abajo).
     s = 1.0 if side == "left" else -1.0
     px, py = s * uy, -s * ux
-    rad = math.radians(_FINGER_FAN_ANGLES[fname])
-    dist = flen * _FINGER_FAN_LEN[fname]
-    fx = wrist[0] + dist * (math.cos(rad) * ux + math.sin(rad) * px)
-    fy = wrist[1] + dist * (math.cos(rad) * uy + math.sin(rad) * py)
+    return flen, ux, uy, px, py
+
+
+def _default_hand_point(
+    elbow: tuple[float, float],
+    wrist: tuple[float, float],
+    side: str,
+    fname: str,
+    role: str,
+    tip: tuple[float, float] | None = None,
+) -> tuple[float, float]:
+    """Coloca un punto orientativo de dedo (si ya hay punta guardada, ancla base/medio a ella)."""
+    flen, ux, uy, px, py = _hand_basis(elbow, wrist, side)
+    if tip is not None and role != "tip":
+        rx, ry = tip[0] - wrist[0], tip[1] - wrist[1]
+        al = rx * ux + ry * uy
+        ac = rx * px + ry * py
+        if fname == "Thumb":
+            if role == "base":
+                t_al, t_ac = max(0.05 * flen, 0.25 * al), max(0.07 * flen, 0.45 * ac)
+            else:
+                t_al, t_ac = 0.58 * al, 0.74 * ac
+        else:
+            t_al, t_ac = 0.48 * al, 0.80 * ac
+        fx = wrist[0] + t_al * ux + t_ac * px
+        fy = wrist[1] + t_al * uy + t_ac * py
+        return float(np.clip(fx, 0.0, 1.0)), float(np.clip(fy, 0.0, 1.0))
+
+    al_f, ac_f = _HAND_TEMPLATE[(fname, role)]
+    fx = wrist[0] + flen * (al_f * ux + ac_f * px)
+    fy = wrist[1] + flen * (al_f * uy + ac_f * py)
     return float(np.clip(fx, 0.0, 1.0)), float(np.clip(fy, 0.0, 1.0))
+
+
+def _hand_edges(suffix: str) -> tuple[tuple[str, str], ...]:
+    """Cadenas óseas de mano + arco de nudillos para ver exactamente el límite de la palma."""
+    w = f"muneca {suffix}"
+    return (
+        (w, f"base pulgar {suffix}"),
+        (f"base pulgar {suffix}", f"medio pulgar {suffix}"),
+        (f"medio pulgar {suffix}", f"pulgar {suffix}"),
+        (w, f"base indice {suffix}"),
+        (f"base indice {suffix}", f"indice {suffix}"),
+        (w, f"base medio {suffix}"),
+        (f"base medio {suffix}", f"medio {suffix}"),
+        (w, f"base anular {suffix}"),
+        (f"base anular {suffix}", f"anular {suffix}"),
+        (w, f"base menique {suffix}"),
+        (f"base menique {suffix}", f"menique {suffix}"),
+        (f"base indice {suffix}", f"base medio {suffix}"),
+        (f"base medio {suffix}", f"base anular {suffix}"),
+        (f"base anular {suffix}", f"base menique {suffix}"),
+    )
 
 
 class PointsModel:
@@ -89,14 +163,20 @@ class PointsModel:
             sh_y = sum(p[1] for p in shs) / len(shs) if shs else min(1.0, ny + 0.08)
             self.position["menton"] = (nx, ny + 0.65 * max(0.02, sh_y - ny))
 
-        for name, (side, fname) in FINGER_POINT_MAP.items():
+        tip_key = {
+            (side, fname): key
+            for key, (side, fname, role) in HAND_POINT_MAP.items()
+            if role == "tip"
+        }
+        for name, (side, fname, role) in HAND_POINT_MAP.items():
             raw = points.get(name)
             if raw is not None:
                 self.position[name] = raw
             else:
                 el = self.position["codo izq" if side == "left" else "codo der"]
                 wr = self.position["muneca izq" if side == "left" else "muneca der"]
-                self.position[name] = _default_finger_pos(el, wr, side, fname)
+                saved_tip = points.get(tip_key[(side, fname)])
+                self.position[name] = _default_hand_point(el, wr, side, fname, role, tip=saved_tip)
                 self.hidden.add(name)
 
         self._grabbed: str | None = None
@@ -110,9 +190,9 @@ class PointsModel:
 
     def active_points(self) -> tuple[str, ...]:
         if self.mode == "left_hand":
-            return ("muneca izq", *(k for k, (s, _) in FINGER_POINT_MAP.items() if s == "left"))
+            return ("muneca izq", *(k for k, (s, _, _) in HAND_POINT_MAP.items() if s == "left"))
         if self.mode == "right_hand":
-            return ("muneca der", *(k for k, (s, _) in FINGER_POINT_MAP.items() if s == "right"))
+            return ("muneca der", *(k for k, (s, _, _) in HAND_POINT_MAP.items() if s == "right"))
         return tuple(EDITABLE_POINTS)
 
     def viewport(self, aspect: float = 1.0) -> tuple[float, float, float, float]:
@@ -122,8 +202,18 @@ class PointsModel:
         side = "left" if self.mode == "left_hand" else "right"
         el = self.position["codo izq" if side == "left" else "codo der"]
         wr = self.position["muneca izq" if side == "left" else "muneca der"]
-        cx, cy = wr[0] + 0.35 * (wr[0] - el[0]), wr[1] + 0.35 * (wr[1] - el[1])
-        half_y = float(np.clip(1.45 * math.hypot((wr[0] - el[0]) * aspect, wr[1] - el[1]), 0.08, 0.28))
+        visible_pts = [self.position[n] for n in self.active_points() if n not in self.hidden]
+        if len(visible_pts) >= 3:
+            xs = [p[0] for p in visible_pts]
+            ys = [p[1] for p in visible_pts]
+            cx, cy = 0.5 * (min(xs) + max(xs)), 0.5 * (min(ys) + max(ys))
+            span = max((max(xs) - min(xs)) * aspect, max(ys) - min(ys))
+            half_y = float(np.clip(0.85 * span, 0.08, 0.28))
+        else:
+            cx, cy = wr[0] + 0.35 * (wr[0] - el[0]), wr[1] + 0.35 * (wr[1] - el[1])
+            half_y = float(
+                np.clip(1.45 * math.hypot((wr[0] - el[0]) * aspect, wr[1] - el[1]), 0.08, 0.28)
+            )
         half_x = half_y / max(0.25, aspect)
         vw, vh = min(1.0, 2.0 * half_x), min(1.0, 2.0 * half_y)
         x0 = float(np.clip(cx - 0.5 * vw, 0.0, 1.0 - vw))
@@ -156,7 +246,7 @@ class PointsModel:
         out: ManualPoints = {
             n: None if n in self.hidden else self.position[n] for n in EDITABLE_POINTS
         }
-        for n in FINGER_EDITABLE_POINTS:
+        for n in HAND_EDITABLE_POINTS:
             if n not in self.hidden:
                 out[n] = self.position[n]
         return out
@@ -164,6 +254,19 @@ class PointsModel:
     def _offset(self, name: str, x: float, y: float) -> tuple[float, float]:
         px, py = self.position[name]
         return px - x, py - y
+
+
+def _point_style(name: str, hidden: bool, hand_mode: bool) -> tuple[tuple[int, int, int], int]:
+    if hidden:
+        return (150, 150, 150), 5 if hand_mode else 6
+    if hand_mode and name in HAND_POINT_MAP:
+        role = HAND_POINT_MAP[name][2]
+        if role == "base":
+            return (245, 200, 50), 5
+        if role == "mid":
+            return (255, 145, 45), 5
+    color = (40, 140, 255) if "izq" in name else (255, 70, 60)
+    return color, 6 if hand_mode else 5
 
 
 def _render_view(
@@ -174,10 +277,11 @@ def _render_view(
     vx, vy, vw, vh = view_box
     x0, y0 = int(round(vx * w)), int(round(vy * h))
     x1, y1 = max(x0 + 2, int(round((vx + vw) * w))), max(y0 + 2, int(round((vy + vh) * h)))
+    hand_mode = model.mode != "body"
     canvas = (
-        base.copy()
-        if model.mode == "body"
-        else cv2.resize(base[y0:y1, x0:x1], (w, h), interpolation=cv2.INTER_CUBIC)
+        cv2.resize(base[y0:y1, x0:x1], (w, h), interpolation=cv2.INTER_CUBIC)
+        if hand_mode
+        else base.copy()
     )
 
     def pixel(name: str) -> tuple[int, int]:
@@ -188,26 +292,32 @@ def _render_view(
         )
 
     active = model.active_points()
-    if model.mode == "body":
-        edges = _BONES
-    else:
-        wrist_k = active[0]
-        edges = tuple((wrist_k, fk) for fk in active[1:])
+    edges = _BONES if not hand_mode else _hand_edges("izq" if model.mode == "left_hand" else "der")
 
     for a, b in edges:
         if a not in model.hidden and b not in model.hidden:
-            cv2.line(canvas, pixel(a), pixel(b), (60, 220, 90), 2, cv2.LINE_AA)
+            is_arch = hand_mode and a.startswith("base ") and b.startswith("base ")
+            line_col = (220, 185, 60) if is_arch else (60, 220, 90)
+            cv2.line(canvas, pixel(a), pixel(b), line_col, 1 if is_arch else 2, cv2.LINE_AA)
     for name in active:
         hidden = name in model.hidden
-        color = (150, 150, 150) if hidden else (40, 140, 255) if "izq" in name else (255, 70, 60)
-        cv2.circle(canvas, pixel(name), 7, (255, 255, 255), -1, cv2.LINE_AA)
-        cv2.circle(canvas, pixel(name), 5, color, 1 if hidden else -1, cv2.LINE_AA)
+        color, rad = _point_style(name, hidden, hand_mode)
+        cv2.circle(canvas, pixel(name), rad + 2, (255, 255, 255), -1, cv2.LINE_AA)
+        cv2.circle(canvas, pixel(name), rad, color, 1 if hidden else -1, cv2.LINE_AA)
         px, py = pixel(name)
-        label = name.replace(" izq", "").replace(" der", "") if model.mode != "body" else name
+        if hand_mode:
+            stem = name.replace(" izq", "").replace(" der", "")
+            label = _SHORT_HAND_LABELS.get(stem, stem)
+            fscale = 0.38
+        else:
+            label = name
+            fscale = 0.42
         for ink, width in (((0, 0, 0), 3), ((255, 255, 255), 1)):
-            cv2.putText(canvas, label, (px + 9, py - 6), cv2.FONT_HERSHEY_SIMPLEX, 0.42, ink, width, cv2.LINE_AA)
+            cv2.putText(
+                canvas, label, (px + 8, py - 5), cv2.FONT_HERSHEY_SIMPLEX, fscale, ink, width, cv2.LINE_AA
+            )
 
-    banner = f"Modo: {_MODE_LABELS[model.mode]}  |  [M] cambiar cuerpo/manos  |  [Enter] guardar"
+    banner = f"Modo: {_MODE_LABELS[model.mode]}  |  [M] cuerpo/manos  |  [Enter] guardar"
     for ink, width in (((0, 0, 0), 3), ((255, 255, 255), 1)):
         cv2.putText(canvas, banner, (10, 22), cv2.FONT_HERSHEY_SIMPLEX, 0.50, ink, width, cv2.LINE_AA)
     return canvas
@@ -240,12 +350,13 @@ def edit_points(image_rgba: np.ndarray, points: ManualPoints) -> ManualPoints | 
                 model.cycle_mode()
             vx, vy, vw, vh = model.viewport(aspect)
             cx, cy = window.cursor_fraction()
+            base_pick = _HAND_PICK_RADIUS if model.mode != "body" else _PICK_RADIUS
             model.update(
                 vx + cx * vw,
                 vy + cy * vh,
                 left=window.mouse_down(glfw.MOUSE_BUTTON_LEFT),
                 right=window.mouse_down(glfw.MOUSE_BUTTON_RIGHT),
-                pick_radius=_PICK_RADIUS * max(vw, vh),
+                pick_radius=base_pick * max(vw, vh),
             )
             canvas = _render_view(base, model, (vx, vy, vw, vh))
             window.begin_frame()

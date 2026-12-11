@@ -15,7 +15,7 @@ from curituber.avatar.pose_points import (
     CHIN_LANDMARK,
     MIN_CONFIDENCE,
     ManualPoints,
-    finger_tips_in_crop,
+    hand_guides_in_crop,
 )
 from curituber.avatar.side_profile import refine_chin_from_profiles
 from curituber.avatar.vision import detect_points, extract_reference_vision
@@ -82,7 +82,7 @@ def convert_image(
     several = seen.views.count > 1
     detail = VIEWS_DETAIL if several else 1.0
     body = sample_body(seen.alpha, layout, grid_height=round(grid_height * detail))
-    manual_fingers = finger_tips_in_crop(manual_points, seen.views.front.crop_box)
+    manual_fingers = hand_guides_in_crop(manual_points, seen.views.front.crop_box)
     if several:
         mesh, atlas = build_from_views(
             seen.views, seen.depth, layout, body, manual_fingers=manual_fingers

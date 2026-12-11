@@ -91,6 +91,8 @@ def pose_limb(
     reach_m: np.ndarray,
     layout: CharacterLayout,
     rest: dict[str, Joint],
+    *,
+    has_finger_capsules: bool = False,
 ) -> PosedPart:
     """Endereza un brazo o una pierna; lo que sujeta la mano viaja rígido con ella."""
     limb = _find_limb(part, layout, rest)
@@ -106,9 +108,11 @@ def pose_limb(
         + weights[:, 2:] * _carry_segment(xy, (b, c), (tb, tc), origin=(c, tc))
     )
 
-    fingers = _smoothstep(progress, _FINGER_START, 2.8) * (reach_m < _FINGER_REACH_M)
-    if part not in (L_ARM, R_ARM):
-        fingers = np.zeros_like(fingers)
+    # Cuando hay cápsulas individuales de dedos, la palma debe quedar rígida en `Hand`.
+    if part in (L_ARM, R_ARM) and not has_finger_capsules:
+        fingers = _smoothstep(progress, _FINGER_START, 2.8) * (reach_m < _FINGER_REACH_M)
+    else:
+        fingers = np.zeros_like(progress)
     spread = np.column_stack(
         [weights[:, 0], weights[:, 1], weights[:, 2] * (1.0 - fingers), weights[:, 2] * fingers]
     )

@@ -48,24 +48,45 @@ EDITABLE_POINTS: dict[str, int] = {
     "tobillo der": RIGHT_ANKLE,
 }
 
-# Puntas de los 5 dedos por mano (opcionales, editables en el modo zoom de manos).
+# Puntos de manos (11 por mano: base + punta en 4 dedos; base + medio + punta en pulgar).
+HAND_POINT_MAP: dict[str, tuple[str, str, str]] = {
+    "base pulgar izq": ("left", "Thumb", "base"),
+    "medio pulgar izq": ("left", "Thumb", "mid"),
+    "pulgar izq": ("left", "Thumb", "tip"),
+    "base indice izq": ("left", "Index", "base"),
+    "indice izq": ("left", "Index", "tip"),
+    "base medio izq": ("left", "Middle", "base"),
+    "medio izq": ("left", "Middle", "tip"),
+    "base anular izq": ("left", "Ring", "base"),
+    "anular izq": ("left", "Ring", "tip"),
+    "base menique izq": ("left", "Pinky", "base"),
+    "menique izq": ("left", "Pinky", "tip"),
+    "base pulgar der": ("right", "Thumb", "base"),
+    "medio pulgar der": ("right", "Thumb", "mid"),
+    "pulgar der": ("right", "Thumb", "tip"),
+    "base indice der": ("right", "Index", "base"),
+    "indice der": ("right", "Index", "tip"),
+    "base medio der": ("right", "Middle", "base"),
+    "medio der": ("right", "Middle", "tip"),
+    "base anular der": ("right", "Ring", "base"),
+    "anular der": ("right", "Ring", "tip"),
+    "base menique der": ("right", "Pinky", "base"),
+    "menique der": ("right", "Pinky", "tip"),
+}
+HAND_EDITABLE_POINTS: tuple[str, ...] = tuple(HAND_POINT_MAP)
+
+# Compatibilidad: mapa solo de puntas (clave -> (lado, dedo)).
 FINGER_POINT_MAP: dict[str, tuple[str, str]] = {
-    "pulgar izq": ("left", "Thumb"),
-    "indice izq": ("left", "Index"),
-    "medio izq": ("left", "Middle"),
-    "anular izq": ("left", "Ring"),
-    "menique izq": ("left", "Pinky"),
-    "pulgar der": ("right", "Thumb"),
-    "indice der": ("right", "Index"),
-    "medio der": ("right", "Middle"),
-    "anular der": ("right", "Ring"),
-    "menique der": ("right", "Pinky"),
+    key: (side, fname) for key, (side, fname, role) in HAND_POINT_MAP.items() if role == "tip"
 }
 FINGER_EDITABLE_POINTS: tuple[str, ...] = tuple(FINGER_POINT_MAP)
 
 Box = tuple[float, float, float, float]
 # Nombre -> (x, y) en [0..1] de la imagen original, o None si el punto no se ve.
 ManualPoints = dict[str, tuple[float, float] | None]
+# Guías por mano dentro del recorte frontal: lado -> dedo -> rol ("base"|"mid"|"tip") -> (u, v).
+HandFingerGuides = dict[str, dict[str, tuple[float, float]]]
+ManualHandGuides = dict[str, HandFingerGuides]
 
 
 def points_path(image_path: Path, cache_dir: Path | None = None) -> Path:
@@ -82,7 +103,7 @@ def load_points(path: Path) -> ManualPoints | None:
         name: None if raw.get(name) is None else (float(raw[name][0]), float(raw[name][1]))
         for name in EDITABLE_POINTS
     }
-    for name in FINGER_EDITABLE_POINTS:
+    for name in HAND_EDITABLE_POINTS:
         if name in raw:
             val = raw[name]
             loaded[name] = None if val is None else (float(val[0]), float(val[1]))
@@ -130,21 +151,31 @@ def apply_manual(pose: np.ndarray | None, crop_box: Box, manual: ManualPoints) -
     return merged
 
 
-def finger_tips_in_crop(
-    manual: ManualPoints | None, crop_box: Box
-) -> dict[str, dict[str, tuple[float, float]]]:
-    """Convierte las puntas de dedos editadas a mano de la imagen original al recorte frontal."""
-    out: dict[str, dict[str, tuple[float, float]]] = {"left": {}, "right": {}}
+def hand_guides_in_crop(manual: ManualPoints | None, crop_box: Box) -> ManualHandGuides:
+    """Convierte los puntos de manos (base/medio/punta) de la imagen original al recorte frontal."""
+    out: ManualHandGuides = {"left": {}, "right": {}}
     if not manual:
         return out
     x, y, w, h = crop_box
     if w <= 1e-6 or h <= 1e-6:
         return out
-    for key, (side, fname) in FINGER_POINT_MAP.items():
+    for key, (side, fname, role) in HAND_POINT_MAP.items():
         pt = manual.get(key)
         if pt is not None:
-            out[side][fname] = (
+            uv = (
                 float(np.clip((pt[0] - x) / w, 0.0, 1.0)),
                 float(np.clip((pt[1] - y) / h, 0.0, 1.0)),
             )
+            out[side].setdefault(fname, {})[role] = uv
     return out
+
+
+def finger_tips_in_crop(
+    manual: ManualPoints | None, crop_box: Box
+) -> dict[str, dict[str, tuple[float, float]]]:
+    """Convierte las puntas de dedos editadas a mano de la imagen original al recorte frontal."""
+    guides = hand_guides_in_crop(manual, crop_box)
+    return {
+        side: {fname: roles["tip"] for fname, roles in fingers.items() if "tip" in roles}
+        for side, fingers in guides.items()
+    }
