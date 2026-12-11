@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import hashlib
 import os
 from pathlib import Path
+import shutil
 import urllib.request
+import zipfile
 
 
 @dataclass(frozen=True)
@@ -17,6 +20,8 @@ class ModelSpec:
     url: str
     group: str
     description: str
+    archive_member: str | None = None  # Sufijo del archivo a extraer cuando `url` es un .zip
+    sha256: str | None = None  # Huella del archivo final (opcional)
 
 
 MODEL_SPECS: dict[str, ModelSpec] = {
@@ -80,6 +85,18 @@ MODEL_SPECS: dict[str, ModelSpec] = {
         group="oneshot",
         description="IS-Net General Use ONNX (recorte de fondo one-shot)",
     ),
+    "pose_art": ModelSpec(
+        key="pose_art",
+        filename="rtmpose-m_humanart_256x192.onnx",
+        url=(
+            "https://download.openmmlab.com/mmpose/v1/projects/rtmposev1/onnx_sdk/"
+            "rtmpose-m_8xb256-420e_humanart-256x192-8430627b_20230611.zip"
+        ),
+        group="oneshot",
+        description="RTMPose-m Human-Art ONNX (pose 2D en dibujos y fotos, one-shot)",
+        archive_member="end2end.onnx",
+        sha256="12e1b9fcbcd867c3fb6d8f4d509cf1d8c5373df5e529676e32f6dd888758316c",
+    ),
 }
 
 
@@ -113,6 +130,42 @@ def download_file(url: str, dest: Path, chunk_size: int = 1024 * 256) -> Path:
     return dest
 
 
+def _extract_member(archive: Path, member_suffix: str, dest: Path) -> None:
+    """Extrae de un .zip solo el archivo pedido, sin escribir ninguna otra ruta del paquete."""
+    tmp_path = dest.with_suffix(dest.suffix + ".part")
+    with zipfile.ZipFile(archive) as zf:
+        name = next((n for n in zf.namelist() if n.endswith(member_suffix)), None)
+        if name is None:
+            raise ValueError(f"{archive.name} no contiene {member_suffix}")
+        with zf.open(name) as src, tmp_path.open("wb") as out:
+            shutil.copyfileobj(src, out)
+    tmp_path.replace(dest)
+
+
+def _check_sha256(path: Path, expected: str) -> None:
+    with path.open("rb") as f:
+        digest = hashlib.file_digest(f, "sha256").hexdigest()
+    if digest != expected:
+        path.unlink()
+        raise ValueError(f"{path.name}: huella SHA-256 inesperada; se descartó la descarga")
+
+
+def fetch_model(spec: ModelSpec, dest: Path) -> Path:
+    """Descarga un modelo y, si viene comprimido, deja solo el archivo necesario."""
+    if spec.archive_member is None:
+        download_file(spec.url, dest)
+    else:
+        archive = dest.with_suffix(".zip")
+        try:
+            download_file(spec.url, archive)
+            _extract_member(archive, spec.archive_member, dest)
+        finally:
+            archive.unlink(missing_ok=True)
+    if spec.sha256 is not None:
+        _check_sha256(dest, spec.sha256)
+    return dest
+
+
 def ensure_models(
     keys: list[str] | None = None,
     models_dir: Path | None = None,
@@ -130,7 +183,7 @@ def ensure_models(
         path = target_dir / spec.filename
         if force or not path.exists() or path.stat().st_size == 0:
             print(f"[curituber] Descargando {spec.key} ({spec.filename})...")
-            download_file(spec.url, path)
+            fetch_model(spec, path)
             size_mb = path.stat().st_size / (1024 * 1024)
             print(f"[curituber] Listo: {path.name} ({size_mb:.1f} MB)")
         else:

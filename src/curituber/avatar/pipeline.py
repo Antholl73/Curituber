@@ -1,0 +1,199 @@
+"""Orquestador One-Shot: caché de avatares y subproceso que los construye.
+
+Este módulo sí se carga al transmitir, así que no importa ONNX ni los módulos que construyen
+la malla: eso vive en `builder.py` y solo existe dentro del subproceso efímero.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+import hashlib
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import time
+
+from curituber.assets.mannequin import get_cache_dir
+from curituber.avatar.glb_writer import read_glb_info
+from curituber.avatar.pose_points import ManualPoints, load_points, points_path, save_points
+
+
+PIPELINE_VERSION = "oneshot-v9"
+
+
+@dataclass(frozen=True)
+class AvatarBuildResult:
+    """Resumen del avatar 3D generado o recuperado de caché."""
+
+    glb_path: Path
+    cached: bool
+    elapsed_s: float
+    vertex_count: int
+    triangle_count: int
+    is_full_body: bool
+    pose_detected: bool
+    view_count: int = 1  # Vistas del personaje que había en la imagen
+    finger_counts: tuple[int, int] = (0, 0)
+    notes: tuple[str, ...] = ()
+
+
+def compute_avatar_cache_path(
+    image_path: Path,
+    cache_dir: Path | None = None,
+    *,
+    grid_height: int = 160,
+    max_tex_dim: int = 896,
+    force_matting: bool = False,
+) -> Path:
+    """Calcula ruta determinista en caché según el contenido binario de la imagen."""
+    h = hashlib.sha256()
+    h.update(PIPELINE_VERSION.encode("utf-8"))
+    h.update(f":{grid_height}:{max_tex_dim}:{int(force_matting)}:".encode("utf-8"))
+    with image_path.open("rb") as f:
+        while chunk := f.read(1024 * 256):
+            h.update(chunk)
+    manual = points_path(image_path, cache_dir)
+    if manual.exists():
+        h.update(manual.read_bytes())
+    digest = h.hexdigest()[:12]
+    stem = "".join(ch if ch.isalnum() or ch in ("-", "_") else "_" for ch in image_path.stem)[:32]
+    root = get_cache_dir(cache_dir) / "avatars"
+    return root / f"{stem or 'avatar'}_{digest}.glb"
+
+
+def _describe(glb_path: Path, started: float, *, cached: bool) -> AvatarBuildResult:
+    """Lee del propio .glb cómo quedó el avatar, sea recién hecho o de caché."""
+    info = read_glb_info(glb_path)
+    raw_f = info.get("fingers")
+    fingers = (int(raw_f[0]), int(raw_f[1])) if isinstance(raw_f, list) and len(raw_f) == 2 else (0, 0)
+    return AvatarBuildResult(
+        glb_path=glb_path,
+        cached=cached,
+        elapsed_s=time.perf_counter() - started,
+        vertex_count=int(info.get("vertices", 0)),
+        triangle_count=int(info.get("triangles", 0)),
+        is_full_body=bool(info.get("full_body", False)),
+        pose_detected=bool(info.get("pose", False)),
+        view_count=int(info.get("views", 1)),
+        finger_counts=fingers,
+        notes=tuple(info.get("notes", ())),
+    )
+
+
+def _run_worker(cmd: list[str]) -> None:
+    try:
+        subprocess.run(cmd, check=True, capture_output=True, text=True)
+    except subprocess.CalledProcessError as exc:
+        detail = (exc.stderr or exc.stdout or "").strip().splitlines()
+        reason = detail[-1] if detail else f"código de salida {exc.returncode}"
+        raise RuntimeError(f"Error en el importador: {reason}") from exc
+
+
+def build_or_load_avatar(
+    image_path: Path,
+    *,
+    output_path: Path | None = None,
+    cache_dir: Path | None = None,
+    models_dir: Path | None = None,
+    auto_download: bool = True,
+    force: bool = False,
+    force_matting: bool = False,
+    prefer_gpu: bool = True,
+    grid_height: int = 160,
+    max_tex_dim: int = 896,
+    isolate_process: bool = True,
+) -> AvatarBuildResult:
+    """Convierte una imagen única a avatar .glb riggeado o reutiliza el archivo en caché."""
+    t0 = time.perf_counter()
+    src = Path(image_path)
+    if not src.exists():
+        raise FileNotFoundError(f"No se encontró la imagen de referencia: {src}")
+
+    target_glb = (
+        Path(output_path)
+        if output_path is not None
+        else compute_avatar_cache_path(
+            src,
+            cache_dir,
+            grid_height=grid_height,
+            max_tex_dim=max_tex_dim,
+            force_matting=force_matting,
+        )
+    )
+    # Un destino elegido a mano no es caché: puede contener el avatar de otra imagen.
+    if output_path is None and not force and target_glb.exists():
+        return _describe(target_glb, t0, cached=True)
+
+    if isolate_process:
+        cmd = [
+            sys.executable,
+            "-m",
+            "curituber.avatar._worker",
+            str(src),
+            "--out",
+            str(target_glb),
+            "--grid-height",
+            str(grid_height),
+            "--tex-size",
+            str(max_tex_dim),
+        ]
+        if cache_dir is not None:
+            cmd.extend(["--cache-dir", str(cache_dir)])
+        if models_dir is not None:
+            cmd.extend(["--models-dir", str(models_dir)])
+        if not auto_download:
+            cmd.append("--no-download")
+        if force:
+            cmd.append("--force")
+        if force_matting:
+            cmd.append("--force-matting")
+        if not prefer_gpu:
+            cmd.append("--cpu-only")
+        _run_worker(cmd)
+        return _describe(target_glb, t0, cached=False)
+
+    from curituber.avatar.builder import convert_image  # Carga ONNX: solo aquí
+
+    convert_image(
+        src,
+        target_glb,
+        manual_points=load_points(points_path(src, cache_dir)),
+        models_dir=models_dir,
+        auto_download=auto_download,
+        force_matting=force_matting,
+        prefer_gpu=prefer_gpu,
+        grid_height=grid_height,
+        max_tex_dim=max_tex_dim,
+    )
+    return _describe(target_glb, t0, cached=False)
+
+
+def propose_points(
+    image_path: Path,
+    *,
+    cache_dir: Path | None = None,
+    models_dir: Path | None = None,
+    isolate_process: bool = True,
+) -> ManualPoints:
+    """Puntos guardados de la imagen o, si no hay, los que detecta RTMPose."""
+    saved = load_points(points_path(image_path, cache_dir))
+    if saved is not None:
+        return saved
+    if isolate_process:
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "points.json"
+            cmd = [sys.executable, "-m", "curituber.avatar._worker", str(image_path)]
+            cmd += ["--out", str(out), "--points-only"]
+            if models_dir is not None:
+                cmd += ["--models-dir", str(models_dir)]
+            _run_worker(cmd)
+            return load_points(out) or {}
+    from curituber.avatar.builder import find_points
+
+    return find_points(image_path, models_dir=models_dir)
+
+
+def store_points(image_path: Path, points: ManualPoints, cache_dir: Path | None = None) -> None:
+    """Guarda los puntos corregidos; el avatar se regenera solo en la próxima importación."""
+    save_points(points_path(image_path, cache_dir), points)

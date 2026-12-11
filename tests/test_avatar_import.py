@@ -1,0 +1,256 @@
+"""Importación de una imagen: recorte, pose, correcciones a mano, avisos y memoria."""
+
+from __future__ import annotations
+
+import hashlib
+from pathlib import Path
+import subprocess
+import sys
+import zipfile
+
+import numpy as np
+from PIL import Image
+import pytest
+
+from curituber.app.points_editor import PointsModel
+from curituber.assets.models import ModelSpec, fetch_model
+from curituber.avatar import (
+    compute_avatar_cache_path,
+    propose_points,
+    reference_pose,
+    store_points,
+)
+from curituber.avatar.advice import review_import
+from curituber.avatar.body_grid import sample_body
+from curituber.avatar.landmarks import infer_character_layout
+from curituber.avatar.matting import flat_background_color, repair_interior
+from curituber.avatar.pose_points import EDITABLE_POINTS, apply_manual, to_manual
+from curituber.core.topology import (
+    LEFT_HIP,
+    LEFT_KNEE,
+    LEFT_SHOULDER,
+    LEFT_WRIST,
+    RIGHT_HIP,
+    RIGHT_KNEE,
+    RIGHT_SHOULDER,
+    RIGHT_WRIST,
+)
+from test_avatar_parts import POSE, _keypoints, _silhouette
+
+NO_BONES = np.zeros((0, 2), dtype=int)
+
+
+# --- Recorte -------------------------------------------------------------------------------
+
+
+def _ring_on_white() -> tuple[np.ndarray, np.ndarray]:
+    """Figura oscura sobre blanco con un hueco blanco en medio: ¿placa o fondo?"""
+    rgb = np.full((200, 200, 3), 255, dtype=np.uint8)
+    alpha = np.zeros((200, 200), dtype=np.float32)
+    rgb[40:160, 40:160] = 60
+    alpha[40:160, 40:160] = 1.0
+    rgb[80:120, 80:120] = 255
+    alpha[80:120, 80:120] = 0.02
+    return rgb, alpha
+
+
+def test_white_gap_next_to_the_body_stays_open() -> None:
+    rgb, alpha = _ring_on_white()
+    fixed = repair_interior(rgb, alpha, flat_background_color(rgb), NO_BONES)
+    assert fixed[100, 100] < 0.1
+    assert fixed[60, 60] == 1.0 and fixed[5, 5] == 0.0
+
+
+def test_white_plate_crossed_by_a_bone_is_recovered() -> None:
+    rgb, alpha = _ring_on_white()
+    bone = np.array([[x, 100] for x in range(50, 150)])
+    assert repair_interior(rgb, alpha, flat_background_color(rgb), bone)[100, 100] == 1.0
+
+
+def test_white_belly_inside_torso_is_recovered_by_pose_bones() -> None:
+    rgb, alpha = _ring_on_white()
+    pose = _keypoints()
+    # Hombros arriba del hueco (y=70) y caderas debajo (y=130) en la imagen 200x200.
+    pose[:, 2] = 0.0
+    pose[LEFT_SHOULDER] = (0.65, 0.35, 0.9)
+    pose[RIGHT_SHOULDER] = (0.35, 0.35, 0.9)
+    pose[LEFT_HIP] = (0.62, 0.65, 0.9)
+    pose[RIGHT_HIP] = (0.38, 0.65, 0.9)
+    bones = reference_pose.bone_pixels(pose, alpha.shape)
+    fixed = repair_interior(rgb, alpha, flat_background_color(rgb), bones)
+    assert fixed[100, 100] == 1.0
+    assert fixed[5, 5] == 0.0
+
+
+def test_busy_background_is_not_mistaken_for_a_flat_one() -> None:
+    noise = np.random.default_rng(7).integers(0, 255, (64, 64, 3), dtype=np.uint8)
+    assert flat_background_color(noise) is None
+
+
+# --- Pose ----------------------------------------------------------------------------------
+
+
+def test_pose_peaks_come_back_to_image_coordinates(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Un pico en el mapa del modelo debe volver al mismo píxel de la imagen."""
+    alpha = np.zeros((300, 200), dtype=np.float32)
+    alpha[30:270, 40:160] = 1.0
+    warp = reference_pose._crop_transform(alpha)
+    wrist, shoulder = np.array([60.0, 200.0]), np.array([120.0, 90.0])
+    coco = {9: wrist, 5: shoulder}  # Muñeca y hombro izquierdos en COCO
+
+    def fake_model(_path: Path, tensor: np.ndarray, **_: object) -> list[np.ndarray]:
+        x, y = np.zeros((2, 17, 384), np.float32), np.zeros((2, 17, 512), np.float32)
+        for joint, pixel in coco.items():
+            cx, cy = np.rint((warp[0, 0] * pixel + warp[:, 2]) * 2.0).astype(int)
+            mirrored = reference_pose._COCO_MIRROR[joint]
+            x[0, joint, cx] = x[1, mirrored, 382 - cx] = 0.8
+            y[0, joint, cy] = y[1, mirrored, cy] = 0.8
+        return [x, y]
+
+    monkeypatch.setattr(reference_pose, "run_once", fake_model)
+    rgb = np.full((300, 200, 3), 90, dtype=np.uint8)
+    pose = reference_pose.estimate_reference_pose(rgb, alpha, Path("sin-modelo"))
+    assert pose is not None
+    assert np.allclose(pose[LEFT_WRIST, :2] * (200, 300), wrist, atol=1.0)
+    assert np.allclose(pose[LEFT_SHOULDER, :2] * (200, 300), shoulder, atol=1.0)
+    assert pose[LEFT_WRIST, 2] == pytest.approx(0.8)
+    assert pose[RIGHT_WRIST, 2] == 0.0
+
+
+# --- Puntos a mano -------------------------------------------------------------------------
+
+
+def test_manual_points_survive_the_crop_and_hidden_ones_are_dropped() -> None:
+    crop = (0.25, 0.10, 0.50, 0.80)
+    pose = _keypoints()
+    manual = to_manual(pose, crop)
+    assert np.allclose(apply_manual(pose, crop, manual)[:, :2], pose[:, :2], atol=1e-6)
+
+    manual["codo izq"] = (0.5, 0.5)
+    manual["tobillo der"] = None
+    merged = apply_manual(pose, crop, manual)
+    assert merged[EDITABLE_POINTS["codo izq"]] == pytest.approx((0.5, 0.5, 1.0))
+    assert merged[EDITABLE_POINTS["tobillo der"], 2] == 0.0
+
+
+def test_saving_points_rebuilds_the_avatar_and_is_remembered(tmp_path: Path) -> None:
+    image = tmp_path / "hero.png"
+    Image.new("RGB", (8, 8), "red").save(image)
+    before = compute_avatar_cache_path(image, tmp_path)
+    points = to_manual(_keypoints(), (0.0, 0.0, 1.0, 1.0))
+    store_points(image, points, tmp_path)
+    assert compute_avatar_cache_path(image, tmp_path) != before
+    assert propose_points(image, cache_dir=tmp_path) == points
+
+
+def test_editor_drags_one_point_and_right_click_hides_it() -> None:
+    model = PointsModel(to_manual(_keypoints(), (0.0, 0.0, 1.0, 1.0)))
+    x, y = model.position["muneca izq"]
+    model.update(x, y, left=True, right=False)
+    model.update(0.95, 0.05, left=True, right=False)
+    model.update(0.95, 0.05, left=False, right=False)
+    assert model.result()["muneca izq"] == (0.95, 0.05)
+
+    for _ in range(3):  # Mantener pulsado no debe parpadear
+        model.update(0.95, 0.05, left=False, right=True)
+    assert model.result()["muneca izq"] is None
+    model.update(0.95, 0.05, left=False, right=False)
+    model.update(0.95, 0.05, left=False, right=True)
+    assert model.result()["muneca izq"] == (0.95, 0.05)
+
+
+def test_editor_hand_zoom_mode_edits_and_persists_finger_tips(tmp_path: Path) -> None:
+    from curituber.avatar.pose_points import finger_tips_in_crop
+
+    pts = to_manual(_keypoints(), (0.0, 0.0, 1.0, 1.0))
+    pts["indice izq"] = (0.82, 0.62)
+    model = PointsModel(pts)
+    assert model.mode == "body" and model.viewport() == (0.0, 0.0, 1.0, 1.0)
+
+    assert model.cycle_mode() == "left_hand"
+    vx, vy, vw, vh = model.viewport(1.0)
+    assert vw < 0.6 and vh < 0.6  # Vista con zoom real sobre la mano izquierda
+    model.update(0.82, 0.62, left=True, right=False, pick_radius=0.04)
+    model.update(0.85, 0.66, left=True, right=False, pick_radius=0.04)
+    model.update(0.85, 0.66, left=False, right=False, pick_radius=0.04)
+
+    saved = model.result()
+    assert saved["indice izq"] == (0.85, 0.66)
+    img = tmp_path / "char.png"
+    Image.new("RGB", (8, 8), "red").save(img)
+    store_points(img, saved, tmp_path)
+    reloaded = propose_points(img, cache_dir=tmp_path)
+    assert reloaded["indice izq"] == pytest.approx((0.85, 0.66))
+    in_crop = finger_tips_in_crop(reloaded, (0.25, 0.0, 0.50, 1.0))
+    assert in_crop["left"]["Index"] == pytest.approx((1.0, 0.66))
+
+
+# --- Avisos --------------------------------------------------------------------------------
+
+
+def _notes(alpha: np.ndarray, pose: np.ndarray | None) -> str:
+    layout = infer_character_layout(alpha, pose)
+    parts = sample_body(alpha, layout, grid_height=120).parts
+    return " ".join(review_import(alpha, layout, parts))
+
+
+def test_good_image_gives_no_warnings() -> None:
+    assert _notes(_silhouette(), _keypoints()) == ""
+
+
+def test_each_problem_has_its_own_warning() -> None:
+    alpha = _silhouette()
+    assert "cuerpo humano" in _notes(alpha, None)
+    assert "cuerpo humano" in _notes(alpha, _keypoints() * (1.0, 1.0, 0.2))
+
+    no_arm = _keypoints()
+    no_arm[EDITABLE_POINTS["codo der"], 2] = 0.0
+    assert "brazo derecho" in _notes(alpha, no_arm)
+
+    sitting = {**POSE, LEFT_KNEE: (225, 250), RIGHT_KNEE: (75, 250)}
+    assert "sentado" in _notes(_silhouette(sitting), _keypoints(sitting))
+    assert "recorte" in _notes(np.where(alpha > 0, 0.6, 0.0).astype(np.float32), _keypoints())
+
+
+# --- Modelos y memoria ---------------------------------------------------------------------
+
+
+def _zipped_model(folder: Path, sha256: str) -> ModelSpec:
+    archive = folder / "paquete.zip"
+    with zipfile.ZipFile(archive, "w") as zf:
+        zf.writestr("otra/cosa.txt", "ignorar")
+        zf.writestr("2024/x/end2end.onnx", b"pesos")
+    return ModelSpec(
+        key="demo",
+        filename="demo.onnx",
+        url=archive.as_uri(),
+        group="oneshot",
+        description="Modelo de prueba",
+        archive_member="end2end.onnx",
+        sha256=sha256,
+    )
+
+
+def test_zipped_model_keeps_only_the_verified_file(tmp_path: Path) -> None:
+    dest = tmp_path / "out" / "demo.onnx"
+    fetch_model(_zipped_model(tmp_path, hashlib.sha256(b"pesos").hexdigest()), dest)
+    assert dest.read_bytes() == b"pesos"
+    assert [p.name for p in dest.parent.iterdir()] == ["demo.onnx"]
+
+
+def test_tampered_model_is_rejected(tmp_path: Path) -> None:
+    dest = tmp_path / "out" / "demo.onnx"
+    with pytest.raises(ValueError, match="SHA-256"):
+        fetch_model(_zipped_model(tmp_path, "0" * 64), dest)
+    assert not dest.exists()
+
+
+def test_live_mode_does_not_load_the_import_machinery() -> None:
+    """Al transmitir no puede cargarse ONNX ni el constructor de mallas: es RAM perdida."""
+    code = (
+        "import sys, curituber.app.cli;"
+        "bad = {'onnxruntime', 'scipy.sparse.csgraph', 'curituber.avatar.builder'};"
+        "sys.exit(', '.join(bad & set(sys.modules)) or 0)"
+    )
+    done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
+    assert done.returncode == 0, done.stderr
