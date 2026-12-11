@@ -5,9 +5,8 @@ from __future__ import annotations
 import argparse
 from pathlib import Path
 
-from curituber.app.avatar_runner import run_avatar_loop
-from curituber.app.track_runner import run_tracking_loop
 from curituber.assets.models import MODEL_SPECS, ensure_models
+from curituber.avatar import build_or_load_avatar, propose_points, store_points
 
 
 def _add_capture_args(parser: argparse.ArgumentParser) -> None:
@@ -56,7 +55,12 @@ def _build_parser() -> argparse.ArgumentParser:
         prog="curituber",
         description="Curituber: character swap 3D ligero en tiempo real.",
     )
-    sub = parser.add_subparsers(dest="command", required=True)
+    sub = parser.add_subparsers(dest="command", required=False)
+
+    sub.add_parser(
+        "menu",
+        help="Menú interactivo ligero en terminal para importar, gestionar y lanzar avatares.",
+    )
 
     dl = sub.add_parser("download-models", help="Descarga modelos ligeros locales.")
     dl.add_argument(
@@ -67,12 +71,48 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     dl.add_argument("--force", action="store_true", help="Re-descargar aunque ya existan.")
 
+    imp = sub.add_parser(
+        "import-avatar",
+        help="Hito 3: convierte 1 imagen a avatar 3D (.glb) cacheado con IS-Net + Depth V2.",
+    )
+    imp.add_argument(
+        "image",
+        type=Path,
+        help="Imagen del personaje, o una hoja con su frente, espalda y perfiles.",
+    )
+    imp.add_argument("--out", type=Path, default=None, help="Ruta destino del .glb (opcional).")
+    imp.add_argument("--force", action="store_true", help="Reconstruir ignorando caché.")
+    imp.add_argument(
+        "--force-matting",
+        action="store_true",
+        help="Forzar segmentación IS-Net incluso si la imagen trae canal alfa.",
+    )
+    imp.add_argument(
+        "--edit-points",
+        action="store_true",
+        help="Abre un editor para corregir a mano hombros, codos, rodillas, etc.",
+    )
+    imp.add_argument("--cpu-only", action="store_true", help="Ejecutar ONNX estrictamente en CPU.")
+    imp.add_argument("--grid-height", type=int, default=160, help="Resolución de malla vertical.")
+    imp.add_argument("--tex-size", type=int, default=896, help="Tamaño máximo de textura frontal.")
+
     tr = sub.add_parser("track", help="Hito 1: captura + tracker 3D + vista de diagnóstico.")
     _add_capture_args(tr)
 
-    av = sub.add_parser("avatar", help="Hito 2: renderiza avatar 3D (.glb) animado en vivo.")
+    av = sub.add_parser("avatar", help="Hito 2/3: renderiza avatar 3D (.glb o imagen) animado en vivo.")
     _add_capture_args(av)
     av.add_argument("--glb", type=Path, default=None, help="Ruta a modelo .glb (opcional).")
+    av.add_argument(
+        "--image",
+        type=Path,
+        default=None,
+        help="Imagen de referencia para generar/cargar el avatar 3D one-shot.",
+    )
+    av.add_argument(
+        "--rebuild-avatar",
+        action="store_true",
+        help="Regenera el avatar desde --image ignorando el caché.",
+    )
     av.add_argument(
         "--bg",
         choices=["transparent", "green", "dark"],
@@ -91,6 +131,18 @@ def _build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _edit_points(image: Path) -> bool:
+    """Corrige a mano los puntos del cuerpo; False si la persona cancela."""
+    from curituber.app.points_editor import edit_points
+    from curituber.avatar.image_source import load_reference_rgba
+
+    edited = edit_points(load_reference_rgba(image), propose_points(image))
+    if edited is None:
+        return False
+    store_points(image, edited)
+    return True
+
+
 def _parse_devices(args: argparse.Namespace) -> tuple[int | str, int | str | None]:
     device: int | str = int(args.device) if args.device.isdigit() else args.device
     mic_dev: int | str | None = (
@@ -105,6 +157,11 @@ def main(argv: list[str] | None = None) -> int:
     parser = _build_parser()
     args = parser.parse_args(argv)
 
+    if args.command in (None, "menu"):
+        from curituber.app.menu import run_menu
+
+        return run_menu()
+
     if args.command == "download-models":
         keys = (
             None
@@ -114,7 +171,32 @@ def main(argv: list[str] | None = None) -> int:
         ensure_models(keys=keys, force=args.force)
         return 0
 
+    if args.command == "import-avatar":
+        if args.edit_points and not _edit_points(args.image):
+            print("[Hito 3] Edición cancelada: no se cambió nada.")
+            return 1
+        res = build_or_load_avatar(
+            args.image,
+            output_path=args.out,
+            force=args.force,
+            force_matting=args.force_matting,
+            prefer_gpu=not args.cpu_only,
+            grid_height=args.grid_height,
+            max_tex_dim=args.tex_size,
+        )
+        mode = "FULL_BODY" if res.is_full_body else "UPPER_BODY"
+        src_tag = "CACHE" if res.cached else f"BUILT vertices={res.vertex_count} tris={res.triangle_count}"
+        print(
+            f"[Hito 3] {res.glb_path} | {src_tag} | tipo={mode} | "
+            f"pose={res.pose_detected} | vistas={res.view_count} | tiempo={res.elapsed_s:.2f}s"
+        )
+        for note in res.notes:
+            print(f"[Hito 3] Aviso: {note}")
+        return 0
+
     if args.command == "track":
+        from curituber.app.track_runner import run_tracking_loop
+
         device, mic_dev = _parse_devices(args)
         stats = run_tracking_loop(
             device=device,
@@ -139,9 +221,13 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.command == "avatar":
+        from curituber.app.avatar_runner import run_avatar_loop
+
         device, mic_dev = _parse_devices(args)
         stats = run_avatar_loop(
             glb_path=args.glb,
+            image_path=args.image,
+            rebuild_avatar=args.rebuild_avatar,
             device=device,
             width=args.width,
             height=args.height,

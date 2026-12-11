@@ -10,6 +10,7 @@ import numpy as np
 import psutil
 
 from curituber.assets.mannequin import ensure_default_mannequin
+from curituber.avatar import build_or_load_avatar
 from curituber.capture.audio import MicConfig, MicLipSync
 from curituber.capture.camera import CameraConfig, WebcamCapture
 from curituber.core.types import CalibrationState, RunStats
@@ -33,6 +34,8 @@ _CAM_MODES = ("auto", "full", "upper")
 
 def run_avatar_loop(
     glb_path: Path | None = None,
+    image_path: Path | None = None,
+    rebuild_avatar: bool = False,
     device: int | str = 0,
     width: int = 640,
     height: int = 480,
@@ -60,7 +63,17 @@ def run_avatar_loop(
         raise ValueError(f"Encuadre inválido: {camera_framing}")
 
     proc = psutil.Process(os.getpid())
-    resolved_glb = glb_path if glb_path is not None else ensure_default_mannequin()
+    if image_path is not None:
+        built = build_or_load_avatar(image_path, force=rebuild_avatar)
+        status = "caché" if built.cached else f"generado en {built.elapsed_s:.2f}s"
+        print(f"[Hito 3] Avatar desde {image_path.name} ({status}): {built.glb_path}")
+        for note in built.notes:
+            print(f"[Hito 3] Aviso: {note}")
+        resolved_glb = built.glb_path
+    elif glb_path is not None:
+        resolved_glb = glb_path
+    else:
+        resolved_glb = ensure_default_mannequin()
     asset = load_glb_avatar(resolved_glb)
     retargeter = HumanoidRetargeter()
 
