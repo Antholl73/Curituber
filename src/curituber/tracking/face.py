@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
 import math
+from dataclasses import dataclass
 from pathlib import Path
+
 import mediapipe as mp
+import numpy as np
 from mediapipe.tasks import python as mp_python
 from mediapipe.tasks.python import vision as mp_vision
-import numpy as np
 from scipy.spatial.transform import Rotation
 
 from curituber.core.filters import VectorOneEuroFilter
@@ -34,7 +35,9 @@ def estimate_gaze_xy(blendshapes: dict[str, float]) -> tuple[float, float]:
     gx = 0.5 * (left_x + right_x)
 
     up = 0.5 * (blendshapes.get("eyeLookUpLeft", 0.0) + blendshapes.get("eyeLookUpRight", 0.0))
-    down = 0.5 * (blendshapes.get("eyeLookDownLeft", 0.0) + blendshapes.get("eyeLookDownRight", 0.0))
+    down = 0.5 * (
+        blendshapes.get("eyeLookDownLeft", 0.0) + blendshapes.get("eyeLookDownRight", 0.0)
+    )
     gy = up - down
     return (
         float(np.clip(gx, -1.0, 1.0)),

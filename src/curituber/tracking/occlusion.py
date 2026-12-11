@@ -3,10 +3,10 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+
 import numpy as np
 
 from curituber.core.topology import LEFT_EAR, NOSE, RIGHT_EAR
-
 
 # Puntos representativos de la mano en [0..1]: muñeca, nudillos y puntas.
 _HAND_CHECK_INDICES = (0, 4, 5, 8, 9, 12, 13, 16, 17, 20)

@@ -430,3 +430,98 @@ def test_wide_cross_zone_keeps_sides() -> None:
     )
     assert l_idx == 1
     assert r_idx == 0
+
+
+def test_fast_wave_coasting_and_reacquisition() -> None:
+    # Durante un saludo rápido (desplazamiento lateral veloz) con 2 frames perdidos por motion blur,
+    # _HandSlot proyecta suavemente la trayectoria sin quedarse congelado y reengancha sin perder el lado.
+    slot = _HandSlot()
+    xs = [0.60, 0.68, 0.76]
+    last_x = 0.0
+    for k, wx in enumerate(xs):
+        lms = _hand_lms(wx, 0.34, wx, 0.25)
+        res = SimpleNamespace(hand_landmarks=[lms], hand_world_landmarks=[lms])
+        det, _, sm_img, _ = slot.update(res, 0, ts_s=1.0 + k / 30.0)
+        assert det is True
+        last_x = float(sm_img[0, 0])
+
+    # Corte breve por blur (66 ms después): debe deslizarse en la dirección del saludo en vez de congelar.
+    det_coast, _, coast_img, _ = slot.update(None, None, ts_s=1.0 + 4 / 30.0)
+    assert det_coast is True
+    assert float(coast_img[0, 0]) > last_x + 0.015
+
+    # Reaparece tras un salto brusco de 0.38 en el otro extremo manteniendo Pose cerca o codo de ancla.
+    pose_img = np.zeros((33, 2), dtype=np.float32)
+    pose_vis = np.full((33,), 0.85, dtype=np.float32)
+    pose_img[LEFT_ELBOW] = [0.72, 0.54]
+    pose_img[LEFT_WRIST] = [0.88, 0.34]
+    pred_left = slot.predict_wrist_xy(1.0 + 5 / 30.0)
+    assert pred_left is not None and pred_left[0] > last_x
+
+    reacq_lms = _hand_lms(0.90, 0.34, 0.90, 0.25)
+    reacq_res = SimpleNamespace(
+        hand_landmarks=[reacq_lms],
+        handedness=[[SimpleNamespace(category_name="Left", score=0.70)]],
+    )
+    l_idx, r_idx = assign_detected_hands(
+        reacq_res,
+        True,
+        pose_img,
+        pose_vis,
+        prev_left_wrist=pred_left,
+        prev_right_wrist=(0.30, 0.65),
+    )
+    assert l_idx == 0 and r_idx is None
+
+
+def test_joined_prayer_hands_rescue_single_detection_and_release() -> None:
+    tracker = HandTracker(get_models_dir() / MODEL_SPECS["hand"].filename)
+    try:
+        pose_img = np.zeros((33, 2), dtype=np.float32)
+        pose_vis = np.full((33,), 0.85, dtype=np.float32)
+
+        # 1) Ambas manos se acercan hasta juntarse en el centro (rezo / aplauso)
+        for k, (lx, rx) in enumerate(((0.56, 0.44), (0.52, 0.48), (0.50, 0.50))):
+            pose_img[LEFT_WRIST] = [lx, 0.54]
+            pose_img[RIGHT_WRIST] = [rx, 0.54]
+            res2 = SimpleNamespace(
+                hand_landmarks=[_hand_lms(lx, 0.54, lx, 0.45), _hand_lms(rx, 0.54, rx, 0.45)],
+                hand_world_landmarks=[_hand_lms(lx, 0.54, lx, 0.45), _hand_lms(rx, 0.54, rx, 0.45)],
+                handedness=[
+                    [SimpleNamespace(category_name="Left", score=0.90)],
+                    [SimpleNamespace(category_name="Right", score=0.90)],
+                ],
+            )
+            out = tracker.stabilize(res2, 1.0 + k / 30.0, True, pose_img, pose_vis)
+            assert out.left_detected and out.right_detected
+
+        # 2) Una palma tapa a la otra: MediaPipe entrega solo 1 mano durante 0.50s (> HOLD_WINDOW_S)
+        pose_img[LEFT_WRIST] = [0.50, 0.54]
+        pose_img[RIGHT_WRIST] = [0.50, 0.54]
+        merged = SimpleNamespace(
+            hand_landmarks=[_hand_lms(0.50, 0.54, 0.50, 0.45)],
+            hand_world_landmarks=[_hand_lms(0.0, 0.08, 0.0, -0.02)],
+            handedness=[[SimpleNamespace(category_name="Left", score=0.88)]],
+        )
+        for step in range(3, 18):
+            out = tracker.stabilize(merged, 1.0 + step / 30.0, True, pose_img, pose_vis)
+            assert out.left_detected is True and out.right_detected is True
+            assert out.left_live is True and out.right_live is True
+            assert abs(float(out.left_image[0, 0]) - float(out.right_image[0, 0])) < 0.05
+        assert abs(float(out.left_image[0, 0]) - float(out.right_image[0, 0])) < 0.01
+
+        # 3) Al separar los brazos en Pose, la clonación se desactiva y suelta tras HOLD_WINDOW_S.
+        pose_img[LEFT_WRIST] = [0.68, 0.54]
+        pose_img[RIGHT_WRIST] = [0.32, 0.54]
+        left_only = SimpleNamespace(
+            hand_landmarks=[_hand_lms(0.68, 0.54, 0.68, 0.45)],
+            hand_world_landmarks=[_hand_lms(0.0, 0.08, 0.0, -0.02)],
+            handedness=[[SimpleNamespace(category_name="Left", score=0.95)]],
+        )
+        out_sep = tracker.stabilize(left_only, 2.0, True, pose_img, pose_vis)
+        assert out_sep.left_detected is True
+        assert out_sep.right_detected is False
+    finally:
+        tracker.close()
+
+

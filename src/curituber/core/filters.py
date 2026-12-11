@@ -6,6 +6,11 @@ import math
 import numpy as np
 
 
+# Corte de la velocidad estimada para extremidades. Con 1 Hz, un vaivén rápido (aplaudir, saludar)
+# promedia casi cero y el filtro nunca se abre; con 5 Hz sí distingue moverse de temblar.
+LIMB_D_CUTOFF = 5.0
+
+
 def _smoothing_factor(dt: float, cutoff: float) -> float:
     r = 2.0 * math.pi * cutoff * dt
     return r / (r + 1.0)

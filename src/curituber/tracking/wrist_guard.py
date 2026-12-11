@@ -15,8 +15,8 @@ _ELBOWS = (LEFT_ELBOW, RIGHT_ELBOW)
 class PoseWristGuard:
     """Corrige intercambios bruscos de muñecas de Pose sin frenar un cruce real.
 
-    Compara cada lectura cruda con la posición *predicha* (última cruda + velocidad). Contra la
-    posición suavizada, que llega con retraso, un cruce rápido legítimo parecería un intercambio.
+    Compara cada lectura cruda con la última cruda y con su *predicción* (última + velocidad).
+    Contra la suavizada, que llega con retraso, un cruce rápido legítimo parecería un intercambio.
     """
 
     CONFIRM_FRAMES = 4
@@ -68,13 +68,15 @@ class PoseWristGuard:
         return swapped
 
     def _looks_swapped(self, image: np.ndarray, dt: float) -> bool:
-        pred_l = self._wrists[0] + self._velocity[0] * dt
-        pred_r = self._wrists[1] + self._velocity[1] * dt
-        cur_l, cur_r = image[LEFT_WRIST], image[RIGHT_WRIST]
-        direct = math.dist(cur_l, pred_l) + math.dist(cur_r, pred_r)
-        crossed = math.dist(cur_l, pred_r) + math.dist(cur_r, pred_l)
-        if crossed + self.MARGIN >= direct:
-            return False
+        # Debe parecer intercambio frente a la predicción y frente a la última lectura: al aplaudir
+        # las manos rebotan y solo la predicción, que las hace atravesarse, vería un intercambio.
+        for travel, margin in ((dt, self.MARGIN), (0.0, 0.0)):
+            (pred_l, pred_r) = self._wrists + self._velocity * travel
+            cur_l, cur_r = image[LEFT_WRIST], image[RIGHT_WRIST]
+            direct = math.dist(cur_l, pred_l) + math.dist(cur_r, pred_r)
+            crossed = math.dist(cur_l, pred_r) + math.dist(cur_r, pred_l)
+            if crossed + margin >= direct:
+                return False
         return all(
             math.dist(image[idx], self._elbows[k]) < self.MAX_ELBOW_JUMP
             for k, idx in enumerate(_ELBOWS)

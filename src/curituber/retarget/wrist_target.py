@@ -7,7 +7,14 @@ import numpy as np
 
 from curituber.core.filters import OneEuroFilter
 from curituber.core.math3d import normalize, quat_rotate_vec
-from curituber.core.topology import LEFT_SHOULDER, RIGHT_SHOULDER
+from curituber.core.topology import (
+    LEFT_ELBOW,
+    LEFT_SHOULDER,
+    LEFT_WRIST,
+    RIGHT_ELBOW,
+    RIGHT_SHOULDER,
+    RIGHT_WRIST,
+)
 from curituber.core.types import CalibrationState, TrackingFrame
 from curituber.retarget.ik import mp_world_to_gl
 
@@ -135,6 +142,68 @@ def _estimate_hand_depth_from_scale(
     return float(z_from_scale), float(r_scale), z_body_est
 
 
+def estimate_hands_together_weight(
+    frame: TrackingFrame,
+    min_limb_vis: float,
+) -> float:
+    """Devuelve peso [0..1] si ambas manos se juntan frente al cuerpo (aplauso o rezo)."""
+    sh_l = frame.pose_image[LEFT_SHOULDER]
+    sh_r = frame.pose_image[RIGHT_SHOULDER]
+    sh_w_img = math.hypot(float(sh_l[0] - sh_r[0]), float(sh_l[1] - sh_r[1]))
+    if sh_w_img < 0.08:
+        return 0.0
+
+    pose_vis = frame.pose_visibility
+
+    # Al juntarse, las palmas (nudillo medio) quedan más cerca que las muñecas: se mide igual en ambas.
+    use_palms = (
+        frame.left_hand_detected
+        and frame.right_hand_detected
+        and float(np.max(np.abs(frame.left_hand_image[9]))) > 1e-4
+        and float(np.max(np.abs(frame.right_hand_image[9]))) > 1e-4
+    )
+
+    def _pt_2d(hand_det: bool, hand_img: np.ndarray, wrist_idx: int) -> np.ndarray | None:
+        if hand_det:
+            return hand_img[9 if use_palms else 0]
+        if float(pose_vis[wrist_idx]) >= min_limb_vis:
+            return frame.pose_image[wrist_idx]
+        return None
+
+    pt_l = _pt_2d(frame.left_hand_detected, frame.left_hand_image, LEFT_WRIST)
+    pt_r = _pt_2d(frame.right_hand_detected, frame.right_hand_image, RIGHT_WRIST)
+    if pt_l is None or pt_r is None:
+        return 0.0
+
+    # Evitar confundir manos ocultas tras la nuca cuando ambas muñecas Pose quedan cerca atrás.
+    if not (frame.left_hand_detected or frame.right_hand_detected):
+        sh_mid_2d = 0.5 * (sh_l + sh_r)
+        wide_back = 0
+        for el_idx, clav_sign in ((LEFT_ELBOW, 1.0), (RIGHT_ELBOW, -1.0)):
+            if float(pose_vis[el_idx]) < min_limb_vis:
+                continue
+            el = frame.pose_image[el_idx]
+            el_dx = float(el[0]) - float(sh_mid_2d[0])
+            rel_el_y = (float(sh_mid_2d[1]) - float(el[1])) / sh_w_img
+            if (el_dx * clav_sign > 0.0) and abs(el_dx) / sh_w_img >= 0.45 and rel_el_y >= -0.10:
+                wide_back += 1
+        if wide_back == 2:
+            return 0.0
+
+    aspect = max(0.5, float(frame.image_aspect))
+    gap_norm = math.hypot(
+        float(pt_l[0] - pt_r[0]), float(pt_l[1] - pt_r[1]) / aspect
+    ) / sh_w_img
+    # Las manos van por delante de los hombros y la perspectiva agranda su separación (~x1.35):
+    # unas palmas en contacto se miden a 0.15-0.24 anchos de hombros y sus muñecas a 0.22-0.32.
+    full, none = (0.24, 0.40) if use_palms else (0.32, 0.48)
+    weight = float(np.clip((none - gap_norm) / (none - full), 0.0, 1.0))
+    # Brazos cruzados: las manos están cerca pero en lados opuestos; juntarlas los descruzaría.
+    side = math.copysign(1.0, float(sh_l[0] - sh_r[0]))
+    overlap = float(pt_l[0] - pt_r[0]) * side / sh_w_img
+    return weight * float(np.clip((overlap + 0.18) / 0.12, 0.0, 1.0))
+
+
 def estimate_wrist_target_3d(
     frame: TrackingFrame,
     cal: CalibrationState,
@@ -150,6 +219,7 @@ def estimate_wrist_target_3d(
     pose_vis: np.ndarray,
     min_limb_vis: float,
     depth_filter: OneEuroFilter | None = None,
+    together_t: float = 0.0,
 ) -> tuple[np.ndarray, float, bool] | None:
     """Calcula (wrist_target_3d, blend, behind_head) para IK de brazos."""
     sh_l = frame.pose_image[LEFT_SHOULDER]
@@ -221,6 +291,9 @@ def estimate_wrist_target_3d(
         else:
             return None
 
+    if together_t > 0.01:
+        blend = max(blend, together_t)
+
     if blend <= 0.01:
         return None
 
@@ -277,6 +350,8 @@ def estimate_wrist_target_3d(
             wy_high = float(np.clip((0.35 - target_dy) / 0.05, 0.0, 1.0))
             nape_weight = wx * wy_low * wy_high
 
+    nape_weight *= 1.0 - together_t
+
     if nape_weight > 0.01:
         min_side_x = clav_sign * 0.095
         if clav_sign > 0.0 and target_dx < min_side_x:
@@ -294,9 +369,11 @@ def estimate_wrist_target_3d(
         * (0.118 + 0.027 * chest_top_t + 0.020 * center_proximity)
         * (1.0 - 0.72 * head_top_t)
     )
+    joint_front_z = together_t * (0.195 - 0.075 * head_top_t)
+    front_clear_z = max(front_clear_z, joint_front_z)
     target_dz_front = (
         max(z_est, front_clear_z)
-        if (target_dy > -0.35 or frame.hand_over_face)
+        if (target_dy > -0.45 or frame.hand_over_face or together_t > 0.01)
         else z_est
     )
     target_dz = (1.0 - nape_weight) * target_dz_front + nape_weight * (-0.135)

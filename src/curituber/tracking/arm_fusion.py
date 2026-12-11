@@ -7,6 +7,7 @@ mientras que HandLandmarker sí sigue cada mano. Aquí la mano manda sobre la mu
 from __future__ import annotations
 
 import math
+
 import numpy as np
 
 from curituber.core.topology import (
@@ -24,7 +25,6 @@ from curituber.core.topology import (
 )
 from curituber.tracking.arm_slot import ArmFusionConfig, ArmSlot, ArmsOutput
 from curituber.tracking.hands import HandsOutput
-
 
 _WRISTS = (LEFT_WRIST, RIGHT_WRIST)
 _ELBOWS = (LEFT_ELBOW, RIGHT_ELBOW)
@@ -44,7 +44,13 @@ class ArmFusion:
         self._cfg = config or ArmFusionConfig()
         self._slots = (
             ArmSlot(LEFT_SHOULDER, LEFT_ELBOW, LEFT_WRIST, LEFT_POSE_HAND_INDICES, self._cfg),
-            ArmSlot(RIGHT_SHOULDER, RIGHT_ELBOW, RIGHT_WRIST, RIGHT_POSE_HAND_INDICES, self._cfg),
+            ArmSlot(
+                RIGHT_SHOULDER,
+                RIGHT_ELBOW,
+                RIGHT_WRIST,
+                RIGHT_POSE_HAND_INDICES,
+                self._cfg,
+            ),
         )
         self._out = ArmsOutput(
             world=np.zeros((POSE_LANDMARK_COUNT, 3), dtype=np.float32),
@@ -120,7 +126,8 @@ class ArmFusion:
                 continue
             own, other = (
                 math.hypot(
-                    target[0] - float(image[wrist, 0]), (target[1] - float(image[wrist, 1])) / aspect
+                    target[0] - float(image[wrist, 0]),
+                    (target[1] - float(image[wrist, 1])) / aspect,
                 )
                 for wrist in (_WRISTS[k], _WRISTS[1 - k])
             )
@@ -140,7 +147,8 @@ class ArmFusion:
 
         def dist(a: int, b: int) -> float:
             return math.hypot(
-                float(image[a, 0] - image[b, 0]), float(image[a, 1] - image[b, 1]) / aspect
+                float(image[a, 0] - image[b, 0]),
+                float(image[a, 1] - image[b, 1]) / aspect,
             )
 
         margin = self._cfg.swap_margin_m / m_per_unit
@@ -151,9 +159,7 @@ def _meters_per_image_unit(world: np.ndarray, image: np.ndarray, aspect: float) 
     """Escala metros / ancho de imagen a partir del torso, estable aunque el cuerpo gire."""
     sum_world = sum_image = 0.0
     for a, b in _TORSO_PAIRS:
-        sum_world += math.hypot(
-            float(world[a, 0] - world[b, 0]), float(world[a, 1] - world[b, 1])
-        )
+        sum_world += math.hypot(float(world[a, 0] - world[b, 0]), float(world[a, 1] - world[b, 1]))
         sum_image += math.hypot(
             float(image[a, 0] - image[b, 0]), float(image[a, 1] - image[b, 1]) / aspect
         )

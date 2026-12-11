@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
-from mediapipe.tasks.python import vision as mp_vision
-
 
 # Índices clave de MediaPipe Pose (33 landmarks)
 NOSE = 0
+LEFT_EYE = 2
+RIGHT_EYE = 5
 LEFT_EAR = 7
 RIGHT_EAR = 8
 LEFT_SHOULDER = 11
@@ -113,22 +113,37 @@ HAND_CONNECTIONS: tuple[tuple[int, int], ...] = (
 
 FINGERTIP_INDICES: tuple[int, ...] = (4, 8, 12, 16, 20)
 
-_FACE_CONNS = mp_vision.FaceLandmarksConnections
-FACE_OVAL_CONNECTIONS: tuple[tuple[int, int], ...] = tuple(
-    (c.start, c.end) for c in _FACE_CONNS.FACE_LANDMARKS_FACE_OVAL
-)
-FACE_LIPS_CONNECTIONS: tuple[tuple[int, int], ...] = tuple(
-    (c.start, c.end) for c in _FACE_CONNS.FACE_LANDMARKS_LIPS
-)
-FACE_EYE_CONNECTIONS: tuple[tuple[int, int], ...] = tuple(
-    (c.start, c.end)
-    for c in (*_FACE_CONNS.FACE_LANDMARKS_LEFT_EYE, *_FACE_CONNS.FACE_LANDMARKS_RIGHT_EYE)
-)
-FACE_IRIS_CONNECTIONS: tuple[tuple[int, int], ...] = tuple(
-    (c.start, c.end)
-    for c in (*_FACE_CONNS.FACE_LANDMARKS_LEFT_IRIS, *_FACE_CONNS.FACE_LANDMARKS_RIGHT_IRIS)
-)
-FACE_EYEBROW_CONNECTIONS: tuple[tuple[int, int], ...] = tuple(
-    (c.start, c.end)
-    for c in (*_FACE_CONNS.FACE_LANDMARKS_LEFT_EYEBROW, *_FACE_CONNS.FACE_LANDMARKS_RIGHT_EYEBROW)
-)
+_FACE_CONN_NAMES = {
+    "FACE_OVAL_CONNECTIONS",
+    "FACE_LIPS_CONNECTIONS",
+    "FACE_EYE_CONNECTIONS",
+    "FACE_IRIS_CONNECTIONS",
+    "FACE_EYEBROW_CONNECTIONS",
+}
+
+
+def __getattr__(name: str) -> tuple[tuple[int, int], ...]:
+    """Carga diferida de conexiones faciales para no importar MediaPipe al arrancar el CLI/menú."""
+    if name not in _FACE_CONN_NAMES:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    from mediapipe.tasks.python import vision as mp_vision
+
+    conns = mp_vision.FaceLandmarksConnections
+    resolved: dict[str, tuple[tuple[int, int], ...]] = {
+        "FACE_OVAL_CONNECTIONS": tuple((c.start, c.end) for c in conns.FACE_LANDMARKS_FACE_OVAL),
+        "FACE_LIPS_CONNECTIONS": tuple((c.start, c.end) for c in conns.FACE_LANDMARKS_LIPS),
+        "FACE_EYE_CONNECTIONS": tuple(
+            (c.start, c.end)
+            for c in (*conns.FACE_LANDMARKS_LEFT_EYE, *conns.FACE_LANDMARKS_RIGHT_EYE)
+        ),
+        "FACE_IRIS_CONNECTIONS": tuple(
+            (c.start, c.end)
+            for c in (*conns.FACE_LANDMARKS_LEFT_IRIS, *conns.FACE_LANDMARKS_RIGHT_IRIS)
+        ),
+        "FACE_EYEBROW_CONNECTIONS": tuple(
+            (c.start, c.end)
+            for c in (*conns.FACE_LANDMARKS_LEFT_EYEBROW, *conns.FACE_LANDMARKS_RIGHT_EYEBROW)
+        ),
+    }
+    globals().update(resolved)
+    return resolved[name]

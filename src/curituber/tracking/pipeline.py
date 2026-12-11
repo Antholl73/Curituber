@@ -11,7 +11,7 @@ from mediapipe.tasks.python import vision as mp_vision
 import numpy as np
 
 from curituber.assets.models import MODEL_SPECS, ensure_models, get_models_dir
-from curituber.core.filters import VectorOneEuroFilter
+from curituber.core.filters import LIMB_D_CUTOFF, VectorOneEuroFilter
 from curituber.core.topology import (
     BLENDSHAPE_KEYS,
     FACE_LANDMARK_COUNT,
@@ -41,8 +41,8 @@ class BodyFaceTracker:
         hands_mode: str = "auto",
         models_dir: Path | None = None,
         auto_download: bool = True,
-        min_cutoff: float = 2.2,
-        beta: float = 0.45,
+        min_cutoff: float = 1.2,
+        beta: float = 2.5,
     ) -> None:
         if hands_mode not in ("auto", "always", "off"):
             raise ValueError(f"hands_mode inválido: {hands_mode}")
@@ -66,9 +66,9 @@ class BodyFaceTracker:
             base_options=mp_python.BaseOptions(model_asset_path=str(paths[pose_key])),
             running_mode=mp_vision.RunningMode.VIDEO,
             num_poses=1,
-            min_pose_detection_confidence=0.45,
-            min_pose_presence_confidence=0.35,
-            min_tracking_confidence=0.35,
+            min_pose_detection_confidence=0.40,
+            min_pose_presence_confidence=0.30,
+            min_tracking_confidence=0.28,
         )
         self._pose_detector = mp_vision.PoseLandmarker.create_from_options(pose_opts)
         self._face_tracker = FaceTracker(paths["face"]) if enable_face else None
@@ -81,10 +81,13 @@ class BodyFaceTracker:
         self._track_hands_next = self._hand_tracker is not None and hands_mode != "off"
 
         self._world_filter = VectorOneEuroFilter(
-            (POSE_LANDMARK_COUNT, 3), min_cutoff=min_cutoff, beta=beta
+            (POSE_LANDMARK_COUNT, 3),
+            min_cutoff=min_cutoff,
+            beta=beta,
+            d_cutoff=LIMB_D_CUTOFF,
         )
         self._image_filter = VectorOneEuroFilter(
-            (POSE_LANDMARK_COUNT, 2), min_cutoff=3.2, beta=0.90
+            (POSE_LANDMARK_COUNT, 2), min_cutoff=1.6, beta=7.0, d_cutoff=LIMB_D_CUTOFF
         )
         self._raw_world = np.zeros((POSE_LANDMARK_COUNT, 3), dtype=np.float32)
         self._raw_image = np.zeros((POSE_LANDMARK_COUNT, 2), dtype=np.float32)
@@ -204,12 +207,18 @@ class BodyFaceTracker:
             timestamp_s=ts_s,
         )
 
+        image_aspect = float(rgb_frame.shape[1]) / float(max(1, rgb_frame.shape[0]))
         should_hands = self._should_track_hands(pose_detected, posture_state.mode, smooth_image)
         if self._hand_tracker is not None and should_hands:
             if hand_raw is None:
                 hand_raw = self._hand_tracker.infer_raw(mp_image, ts_ms)
             hands = self._hand_tracker.stabilize(
-                hand_raw, ts_s, pose_detected, smooth_image, self._visibility
+                hand_raw,
+                ts_s,
+                pose_detected,
+                self._raw_image,  # Sin suavizar, igual que las manos: ambas van al mismo tiempo.
+                self._visibility,
+                image_aspect,
             )
         elif self._hand_tracker is not None:
             hands = self._hand_tracker.reset()
@@ -218,7 +227,6 @@ class BodyFaceTracker:
         self._track_hands_next = should_hands
 
         # Pose deja los brazos descruzados al taparse; las manos detectadas fijan dónde terminan.
-        image_aspect = float(rgb_frame.shape[1]) / float(max(1, rgb_frame.shape[0]))
         arms = self._arm_fusion.update(
             ts_s, pose_detected, smooth_world, smooth_image, self._visibility, hands, image_aspect
         )
