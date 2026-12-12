@@ -121,14 +121,66 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     av.add_argument(
         "--framing",
-        choices=["auto", "full", "upper"],
+        choices=["auto", "stream", "upper", "full"],
         default="auto",
-        help="Encuadre de cámara virtual (auto según modo sentado/cuerpo completo).",
+        help="Encuadre de cámara: auto, stream (abdomen para arriba), upper (muslos) o full (cuerpo entero).",
     )
     av.add_argument("--show-cam", action="store_true", help="Mostrar cámara PIP en la esquina.")
     av.add_argument("--win-width", type=int, default=960, help="Ancho de ventana 3D.")
     av.add_argument("--win-height", type=int, default=720, help="Alto de ventana 3D.")
+    av.add_argument(
+        "--borderless",
+        action="store_true",
+        help="Ventana sin bordes (útil para captura con transparencia en OBS/Niri).",
+    )
+    av.add_argument(
+        "--virtual-cam",
+        action="store_true",
+        help="Enviar el avatar 3D a una cámara virtual v4l2loopback (Discord/OBS/Meet).",
+    )
+    av.add_argument(
+        "--vcam-device",
+        type=str,
+        default=None,
+        help="Dispositivo v4l2loopback explícito (ej. /dev/video10). Por defecto se autodetecta.",
+    )
+    av.add_argument(
+        "--vcam-size",
+        type=str,
+        default="960x720",
+        help="Resolución de salida de la cámara virtual ANCHOxALTO (ej. 1280x720).",
+    )
+    av.add_argument(
+        "--vcam-bg",
+        choices=["green", "dark", "blue"],
+        default="green",
+        help="Fondo de la cámara virtual (green para chroma en OBS/Discord, dark o blue).",
+    )
+    av.add_argument(
+        "--profile",
+        action="store_true",
+        help="Imprimir informe detallado de RAM RSS, FPS y latencia al terminar.",
+    )
+
+    ss = sub.add_parser(
+        "stream-setup",
+        help="Muestra el estado de cámara virtual y guía de OBS para Linux, Windows o macOS.",
+    )
+    ss.add_argument(
+        "--os",
+        dest="target_os",
+        choices=["auto", "linux", "windows", "macos"],
+        default="auto",
+        help="Sistema operativo a mostrar (por defecto detecta el actual).",
+    )
     return parser
+
+
+def _parse_size(raw: str) -> tuple[int, int]:
+    parts = raw.lower().split("x", 1)
+    if len(parts) != 2 or not parts[0].isdigit() or not parts[1].isdigit():
+        raise ValueError(f"Resolución inválida '{raw}': usa formato ANCHOxALTO (ej. 960x720).")
+    return max(64, int(parts[0])), max(64, int(parts[1]))
 
 
 def _edit_points(image: Path) -> bool:
@@ -221,10 +273,28 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 0
 
+    if args.command == "stream-setup":
+        from curituber.output.platform_setup import build_streaming_guide
+
+        target = None if args.target_os == "auto" else args.target_os
+        guide = build_streaming_guide(target)
+        print(f"[{guide.title}]")
+        for line in guide.status_lines:
+            print(f"  {line}")
+        print("")
+        for line in guide.obs_lines:
+            print(f"  {line}")
+        if guide.copy_actions:
+            print("\nSnippets / comandos útiles:")
+            for label, payload in guide.copy_actions:
+                print(f"\n# {label}\n{payload}")
+        return 0
+
     if args.command == "avatar":
         from curituber.app.avatar_runner import run_avatar_loop
 
         device, mic_dev = _parse_devices(args)
+        vcam_w, vcam_h = _parse_size(args.vcam_size)
         stats = run_avatar_loop(
             glb_path=args.glb,
             image_path=args.image,
@@ -248,10 +318,18 @@ def main(argv: list[str] | None = None) -> int:
             headless=args.headless,
             max_frames=args.frames,
             mirror=not args.no_mirror,
+            virtual_cam=args.virtual_cam,
+            vcam_device=args.vcam_device,
+            vcam_width=vcam_w,
+            vcam_height=vcam_h,
+            vcam_bg=args.vcam_bg,
+            borderless=args.borderless,
+            profile=args.profile,
         )
+        vcam_extra = f" | vcam_frames={stats.vcam_frames}" if stats.vcam_frames else ""
         print(
-            f"[Hito 2 Resumen] frames={stats.frames} | avg_fps={stats.avg_fps:.1f} | "
-            f"avg_pipe={stats.avg_track_ms:.1f}ms | peak_rss={stats.peak_rss_mb:.1f}MB"
+            f"[Resumen] frames={stats.frames} | avg_fps={stats.avg_fps:.1f} | "
+            f"avg_pipe={stats.avg_track_ms:.1f}ms | peak_rss={stats.peak_rss_mb:.1f}MB{vcam_extra}"
         )
         return 0
 

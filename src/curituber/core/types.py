@@ -115,6 +115,10 @@ class RunStats:
     avg_track_ms: float
     peak_rss_mb: float
     final_rss_mb: float
+    baseline_rss_mb: float = 0.0
+    avg_render_ms: float = 0.0
+    avg_vcam_ms: float = 0.0
+    vcam_frames: int = 0
 
 
 class FrameSource(Protocol):

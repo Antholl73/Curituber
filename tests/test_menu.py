@@ -138,17 +138,17 @@ def test_terminal_menu_import_edit_delete_configure_and_run(
     monkeypatch.setattr(menu_mod, "propose_points", lambda *a, **k: dict.fromkeys(EDITABLE_POINTS, (0.5, 0.5)))
     monkeypatch.setattr("curituber.app.points_editor.edit_points", lambda img, pts: {**pts, "nariz": (0.5, 0.2)})
 
-    # Secuencia:
-    # - Opción 4 (editar puntos) -> #1 (old_glb) -> reconstruir [s] -> eliminar old_glb [s]
-    # - Opción 6 (configurar) -> [1] cambiar fondo (transparent->green), [3] PIP (sí->no), Enter volver
-    # - Opción 5 (iniciar en vivo con el modelo activo new_glb)
-    # - Opción 3 (gestionar caché) -> #1 (new_glb) -> [5] eliminar -> [s] confirmar -> [n] no borrar puntos -> Enter volver
+    # Secuencia en el menú reorganizado:
+    # - Opción 2 (Mis avatares) -> #1 (old_glb) -> [3] editar puntos -> reconstruir [s] -> eliminar old_glb [s] -> [0] volver
+    # - Opción 5 (Configurar) -> [2] cambiar fondo (transparent->green), [3] PIP (sí->no), Enter volver
+    # - Opción 1 (Iniciar avatar en vivo con el modelo activo new_glb)
+    # - Opción 2 (Mis avatares) -> #1 (new_glb) -> [6] eliminar -> [s] confirmar -> [n] no borrar puntos -> [0] volver
     # - Opción 0 (salir)
     answers = iter([
-        "4", "1", "s", "s",
-        "6", "1", "3", "",
-        "5",
-        "3", "1", "5", "s", "n", "",
+        "2", "1", "3", "s", "s", "0",
+        "5", "2", "3", "",
+        "1",
+        "2", "1", "6", "s", "n", "0",
         "0",
     ])
     lines: list[str] = []
@@ -179,17 +179,18 @@ def test_menu_arrow_navigation_boxes_and_ai_prompt_copy(
     box = ui.render_box("Título", ["Fila corta", "---", "Fila muy larga " * 8], width=64, footer="Pie")
     assert all(visible_width(line) == 64 for line in box)
 
-    # 2) Navegación real con flechas:
-    #    - 5x DOWN -> Configurar (índice 5), ENTER -> RIGHT cambia fondo (transparent->green), ESC vuelve
-    #    - 2x DOWN -> Prompt para IA (índice 7), ENTER -> DOWN (prompt español), ENTER copia, ESC vuelve
+    # 2) Navegación real con flechas saltando automáticamente las cabeceras de sección:
+    #    - 4x DOWN -> [5] Configurar (live->avatars->import->prompts->config), ENTER
+    #      -> DOWN (encuadre->fondo) -> RIGHT cambia fondo (transparent->green), ESC vuelve
+    #    - 1x UP -> [4] Prompts para hojas IA, ENTER -> DOWN (prompt español), ENTER copia, ESC vuelve
     #    - ESC sale del menú
     copied: list[str] = []
     monkeypatch.setattr(menu_mod, "copy_to_clipboard", lambda txt: (copied.append(txt) or True, "wl-copy"))
 
     keys = iter([
-        "DOWN", "DOWN", "DOWN", "DOWN", "DOWN", "ENTER",
-        "RIGHT", "ESC",
-        "DOWN", "DOWN", "ENTER",
+        "DOWN", "DOWN", "DOWN", "DOWN", "ENTER",
+        "DOWN", "RIGHT", "ESC",
+        "UP", "ENTER",
         "DOWN", "ENTER", "ESC",
         "ESC",
     ])
@@ -204,6 +205,7 @@ def test_menu_arrow_navigation_boxes_and_ai_prompt_copy(
     assert copied == [AI_SHEET_PROMPTS[1].text]
     assert any("Prompt copiado al portapapeles (wl-copy)" in line for line in lines)
     assert any("╭─" in line for line in lines)
+    assert any("MIS AVATARES" in line for line in lines)
 
 
 def test_menu_stays_lightweight_without_loading_heavy_backends() -> None:

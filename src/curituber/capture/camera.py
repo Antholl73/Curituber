@@ -1,9 +1,8 @@
-"""Captura de cámara de baja latencia optimizada para Linux/V4L2."""
+"""Captura de cámara de baja latencia multiplataforma (Linux V4L2, Windows DirectShow/MSMF, macOS AVFoundation)."""
 
 from __future__ import annotations
 
 from dataclasses import dataclass
-import fcntl
 import os
 import struct
 import sys
@@ -11,14 +10,19 @@ import threading
 import cv2
 import numpy as np
 
+try:
+    import fcntl
+except ImportError:  # Windows no tiene fcntl
+    fcntl = None  # type: ignore[assignment]
+
 
 _VIDIOC_S_CTRL = 0xC008561C
 _V4L2_CID_EXPOSURE_AUTO_PRIORITY = 0x009A0903
 
 
 def _disable_v4l2_dynamic_framerate(device: int | str) -> None:
-    """Desactiva la caída de FPS en baja luz del controlador UVC/V4L2 (menos motion blur)."""
-    if not sys.platform.startswith("linux"):
+    """Desactiva la caída de FPS en baja luz del controlador UVC/V4L2 (solo Linux)."""
+    if not sys.platform.startswith("linux") or fcntl is None:
         return
     dev_path = f"/dev/video{device}" if isinstance(device, int) else str(device)
     if not dev_path.startswith("/dev/video"):
@@ -34,6 +38,25 @@ def _disable_v4l2_dynamic_framerate(device: int | str) -> None:
         pass
     finally:
         os.close(fd)
+
+
+def _camera_backends_for_platform(platform: str | None = None) -> tuple[int, ...]:
+    """Orden de backends OpenCV de menor latencia según el sistema operativo."""
+    plat = platform or sys.platform
+    if plat.startswith("linux"):
+        return (cv2.CAP_V4L2, cv2.CAP_ANY)
+    if plat == "win32":
+        backends: list[int] = []
+        for name in ("CAP_DSHOW", "CAP_MSMF"):
+            val = getattr(cv2, name, None)
+            if isinstance(val, int):
+                backends.append(val)
+        backends.append(cv2.CAP_ANY)
+        return tuple(backends)
+    if plat == "darwin":
+        avf = getattr(cv2, "CAP_AVFOUNDATION", None)
+        return (avf, cv2.CAP_ANY) if isinstance(avf, int) else (cv2.CAP_ANY,)
+    return (cv2.CAP_ANY,)
 
 
 def _decode_bgr_rgb(
@@ -99,10 +122,14 @@ class WebcamCapture:
         self._eof: bool = False
 
     def open(self) -> WebcamCapture:
-        backend = cv2.CAP_V4L2 if sys.platform.startswith("linux") else cv2.CAP_ANY
-        cap = cv2.VideoCapture(self.config.device, backend)
-        if not cap.isOpened():
-            cap.release()
+        cap: cv2.VideoCapture | None = None
+        for backend in _camera_backends_for_platform():
+            candidate = cv2.VideoCapture(self.config.device, backend)
+            if candidate.isOpened():
+                cap = candidate
+                break
+            candidate.release()
+        if cap is None:
             raise RuntimeError(f"No se pudo abrir la cámara {self.config.device}")
 
         cap.set(cv2.CAP_PROP_BUFFERSIZE, 2 if self.config.async_capture else 1)

@@ -153,6 +153,9 @@ class SkinnedAvatarRenderer:
             eye_y, eye_z, target_y = 1.02, 2.55, 0.92
         elif camera_mode == "upper":
             eye_y, eye_z, target_y = 1.24, 1.45, 1.22
+        elif camera_mode == "stream":
+            # Plano streamer: del abdomen/cintura para arriba con margen limpio sobre la cabeza.
+            eye_y, eye_z, target_y = 1.40, 1.06, 1.38
 
         self._cam_eye[0], self._cam_eye[1], self._cam_eye[2] = 0.0, eye_y, eye_z
         self._cam_target[0], self._cam_target[1], self._cam_target[2] = 0.0, target_y, 0.0

@@ -17,9 +17,14 @@ import unicodedata
 try:
     import termios
     import tty
-except ImportError:  # pragma: no cover
+except ImportError:  # Windows
     termios = None  # type: ignore[assignment]
     tty = None  # type: ignore[assignment]
+
+try:
+    import msvcrt  # type: ignore[import-not-found]
+except ImportError:  # Linux / macOS
+    msvcrt = None  # type: ignore[assignment]
 
 _ANSI_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 _RST = "\x1b[0m"
@@ -33,14 +38,37 @@ _RED = "\x1b[1;31m"
 _SEL = "\x1b[7;1;36m"
 
 
+def _enable_windows_ansi() -> bool:
+    """Habilita secuencias ANSI VT100 en la consola nativa de Windows 10/11."""
+    if sys.platform != "win32":
+        return True
+    try:
+        import ctypes
+
+        kernel32 = ctypes.windll.kernel32  # type: ignore[attr-defined]
+        handle = kernel32.GetStdHandle(-11)  # STD_OUTPUT_HANDLE
+        mode = ctypes.c_uint32()
+        if not kernel32.GetConsoleMode(handle, ctypes.byref(mode)):
+            return False
+        return bool(kernel32.SetConsoleMode(handle, mode.value | 0x0004))
+    except Exception:
+        return False
+
+
 @dataclass(frozen=True)
 class MenuItem:
-    """Opción navegable con flechas y opcionalmente accesible por tecla rápida."""
+    """Opción navegable con flechas (o cabecera de sección si `selectable=False`)."""
 
     value: str
     label: str
     key: str | None = None
     hint: str = ""
+    selectable: bool = True
+
+
+def menu_section(title: str) -> MenuItem:
+    """Crea una cabecera de sección no seleccionable dentro de un recuadro de menú."""
+    return MenuItem(value="", label=title, key=None, hint="", selectable=False)
 
 
 def visible_width(text: str) -> int:
@@ -89,8 +117,35 @@ def wrap_lines(text: str, width: int) -> list[str]:
     return out
 
 
+def _read_key_windows() -> str:
+    """Lee teclas y flechas en consola de Windows usando `msvcrt`."""
+    assert msvcrt is not None
+    ch = msvcrt.getwch()
+    if ch in ("\r", "\n"):
+        return "ENTER"
+    if ch == "\x03":
+        return "CTRL_C"
+    if ch == "\x1b":
+        return "ESC"
+    if ch == "\x08":
+        return "BACKSPACE"
+    if ch in ("\x00", "\xe0"):
+        code = msvcrt.getwch()
+        return {
+            "H": "UP",
+            "P": "DOWN",
+            "K": "LEFT",
+            "M": "RIGHT",
+            "G": "HOME",
+            "O": "END",
+        }.get(code, "")
+    return ch
+
+
 def read_key_tty() -> str:
-    """Lee una tecla en modo cbreak decodificando flechas, Enter, Esc y atajos."""
+    """Lee una tecla en modo cbreak decodificando flechas, Enter, Esc y atajos (Linux/macOS/Win)."""
+    if msvcrt is not None and sys.platform == "win32":
+        return _read_key_windows()
     if termios is None or tty is None:
         return "ESC"
     fd = sys.stdin.fileno()
@@ -133,14 +188,25 @@ def read_key_tty() -> str:
         termios.tcsetattr(fd, termios.TCSADRAIN, old)
 
 
-def copy_to_clipboard(text: str) -> tuple[bool, str]:
-    """Copia texto al portapapeles (Wayland wl-copy, X11 xclip/xsel o OSC 52)."""
-    data = text.encode("utf-8")
-    for binary, args in (
+def _clipboard_commands() -> tuple[tuple[str, list[str]], ...]:
+    if sys.platform == "darwin":
+        return (("pbcopy", ["pbcopy"]),)
+    if sys.platform == "win32":
+        return (
+            ("clip", ["clip"]),
+            ("powershell", ["powershell", "-NoProfile", "-Command", "Set-Clipboard -Value ([Console]::In.ReadToEnd())"]),
+        )
+    return (
         ("wl-copy", ["wl-copy"]),
         ("xclip", ["xclip", "-selection", "clipboard"]),
         ("xsel", ["xsel", "--clipboard", "--input"]),
-    ):
+    )
+
+
+def copy_to_clipboard(text: str) -> tuple[bool, str]:
+    """Copia texto al portapapeles en Linux (Wayland/X11), macOS (pbcopy), Windows (clip) u OSC 52."""
+    data = text.encode("utf-8")
+    for binary, args in _clipboard_commands():
         if shutil.which(binary) is None:
             continue
         try:
@@ -179,15 +245,17 @@ class TerminalUI:
         self._input = input_fn
         self._out = output_fn
         self._key_fn = key_fn
+        has_raw_kbd = termios is not None or (msvcrt is not None and sys.platform == "win32")
         is_tty = (
             input_fn is input
             and output_fn is print
             and sys.stdin.isatty()
             and sys.stdout.isatty()
-            and termios is not None
+            and has_raw_kbd
         )
+        ansi_ok = _enable_windows_ansi() if is_tty else False
         self.interactive = key_fn is not None or is_tty
-        self.use_color = is_tty and not os.environ.get("NO_COLOR")
+        self.use_color = is_tty and ansi_ok and not os.environ.get("NO_COLOR")
 
     def style(self, text: str, code: str) -> str:
         return f"{code}{text}{_RST}" if self.use_color else text
@@ -303,7 +371,8 @@ class TerminalUI:
 
         Devuelve `(valor_elegido, accion)` donde `accion` es `'ENTER'`, `'LEFT'`, `'RIGHT'` o `'ESC'`.
         """
-        if not items:
+        selectable_idxs = [i for i, it in enumerate(items) if it.selectable]
+        if not selectable_idxs:
             return cancel_value, "ESC"
 
         if not self.interactive:
@@ -314,12 +383,18 @@ class TerminalUI:
             raw = self.ask_text(prompt_text).lower()
             if not raw:
                 return cancel_value, "ESC"
-            for it in items:
+            for i in selectable_idxs:
+                it = items[i]
                 if (it.key is not None and raw == it.key.lower()) or raw == it.value.lower():
                     return it.value, "ENTER"
             return raw, "RAW"
 
-        idx = max(0, min(initial, len(items) - 1))
+        # `initial` puede apuntar al índice de un elemento seleccionable o al índice de `items`.
+        if 0 <= initial < len(items) and items[initial].selectable:
+            pos = selectable_idxs.index(initial)
+        else:
+            pos = max(0, min(initial, len(selectable_idxs) - 1))
+        idx = selectable_idxs[pos]
         read_fn = self._key_fn or read_key_tty
         hide_cursor = self._key_fn is None
         if hide_cursor:
@@ -327,6 +402,7 @@ class TerminalUI:
             sys.stdout.flush()
         try:
             while True:
+                idx = selectable_idxs[pos]
                 w = self.box_width()
                 inner = w - 4
                 frame: list[str] = []
@@ -341,13 +417,13 @@ class TerminalUI:
 
                 key = read_fn()
                 if key == "UP":
-                    idx = (idx - 1) % len(items)
+                    pos = (pos - 1) % len(selectable_idxs)
                 elif key == "DOWN":
-                    idx = (idx + 1) % len(items)
+                    pos = (pos + 1) % len(selectable_idxs)
                 elif key == "HOME":
-                    idx = 0
+                    pos = 0
                 elif key == "END":
-                    idx = len(items) - 1
+                    pos = len(selectable_idxs) - 1
                 elif key in ("ENTER", " "):
                     return items[idx].value, "ENTER"
                 elif allow_left_right and key in ("LEFT", "RIGHT"):
@@ -356,7 +432,8 @@ class TerminalUI:
                     return cancel_value, "ESC"
                 elif len(key) == 1:
                     low = key.lower()
-                    for it in items:
+                    for i in selectable_idxs:
+                        it = items[i]
                         if it.key is not None and low == it.key.lower():
                             return it.value, "ENTER"
         finally:
@@ -365,11 +442,17 @@ class TerminalUI:
                 sys.stdout.flush()
 
     def _format_plain_item(self, item: MenuItem) -> str:
+        if not item.selectable:
+            return f"---" if item.label == "---" else f"  {self.bold(item.label)}"
         prefix = f"[{item.key}] " if item.key is not None else " -  "
         hint = f"  ({item.hint})" if item.hint else ""
         return f"{prefix}{item.label}{hint}"
 
     def _format_interactive_item(self, item: MenuItem, selected: bool, inner: int) -> str:
+        if not item.selectable:
+            if item.label == "---":
+                return "---"
+            return f"  {self.dim(item.label)}"
         key_tag = f"[{item.key}] " if item.key is not None else "    "
         hint_txt = f"  {item.hint}" if item.hint else ""
         if selected:

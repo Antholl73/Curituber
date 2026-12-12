@@ -1,13 +1,15 @@
-"""Ventana GLFW con contexto ModernGL reutilizable para diagnóstico y avatar 3D."""
+"""Ventana GLFW multiplataforma (Linux Wayland/X11, Windows, macOS) con contexto ModernGL."""
 
 from __future__ import annotations
+
+import sys
 
 import glfw
 import moderngl
 
 
 class GlfwWindow:
-    """Administra una ventana GLFW Wayland/X11 y su contexto ModernGL."""
+    """Administra una ventana GLFW multiplataforma y su contexto ModernGL."""
 
     def __init__(
         self,
@@ -16,6 +18,9 @@ class GlfwWindow:
         title: str = "Curituber",
         transparent: bool = False,
         vsync: bool = False,
+        *,
+        app_id: str = "curituber",
+        decorated: bool = True,
     ) -> None:
         if not glfw.init():
             raise RuntimeError("No se pudo inicializar GLFW (¿sesión gráfica activa?)")
@@ -23,8 +28,17 @@ class GlfwWindow:
         glfw.window_hint(glfw.CONTEXT_VERSION_MAJOR, 3)
         glfw.window_hint(glfw.CONTEXT_VERSION_MINOR, 3)
         glfw.window_hint(glfw.OPENGL_PROFILE, glfw.OPENGL_CORE_PROFILE)
+        if sys.platform == "darwin" and hasattr(glfw, "OPENGL_FORWARD_COMPAT"):
+            glfw.window_hint(glfw.OPENGL_FORWARD_COMPAT, glfw.TRUE)
         if transparent:
             glfw.window_hint(glfw.TRANSPARENT_FRAMEBUFFER, glfw.TRUE)
+        if not decorated and hasattr(glfw, "DECORATED"):
+            glfw.window_hint(glfw.DECORATED, glfw.FALSE)
+        if sys.platform.startswith("linux") and app_id:
+            if hasattr(glfw, "WAYLAND_APP_ID"):
+                glfw.window_hint_string(glfw.WAYLAND_APP_ID, app_id)
+            if hasattr(glfw, "X11_CLASS_NAME"):
+                glfw.window_hint_string(glfw.X11_CLASS_NAME, app_id)
 
         window = glfw.create_window(width, height, title, None, None)
         if not window:
@@ -71,6 +85,7 @@ class GlfwWindow:
     ) -> tuple[int, int]:
         fb_w, fb_h = glfw.get_framebuffer_size(self._window)
         w, h = max(1, fb_w), max(1, fb_h)
+        self.ctx.screen.use()
         self.ctx.viewport = (0, 0, w, h)
         self.ctx.clear(*clear_rgba)
         return w, h

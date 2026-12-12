@@ -1,11 +1,13 @@
-"""Caso de uso del Hito 2: tracking en vivo + retargeting + render de avatar 3D .glb."""
+"""Caso de uso en vivo: tracking + retargeting + render 3D + cámara virtual / OBS."""
 
 from __future__ import annotations
 
 import os
 from pathlib import Path
+import sys
 import time
 import glfw
+import moderngl
 import numpy as np
 import psutil
 
@@ -14,6 +16,13 @@ from curituber.avatar import build_or_load_avatar
 from curituber.capture.audio import MicConfig, MicLipSync
 from curituber.capture.camera import CameraConfig, WebcamCapture
 from curituber.core.types import CalibrationState, RunStats
+from curituber.output.virtual_cam import (
+    VCAM_BG_COLORS,
+    VCAM_BG_ORDER,
+    OffscreenFrameReader,
+    VirtualCamConfig,
+    VirtualCamSink,
+)
 from curituber.render.avatar_scene import SkinnedAvatarRenderer
 from curituber.render.glb_loader import load_glb_avatar
 from curituber.render.overlay import draw_tracking_overlay
@@ -30,7 +39,35 @@ _BG_COLORS: dict[str, tuple[float, float, float, float]] = {
     "dark": (0.07, 0.08, 0.11, 1.0),
 }
 _BG_ORDER = ("transparent", "green", "dark")
-_CAM_MODES = ("auto", "full", "upper")
+_CAM_MODES = ("auto", "stream", "upper", "full")
+
+
+def _create_headless_context() -> moderngl.Context:
+    """Crea un contexto OpenGL sin ventana compatible con Linux (EGL), Windows y macOS."""
+    if sys.platform.startswith("linux"):
+        try:
+            return moderngl.create_standalone_context(backend="egl")
+        except Exception:
+            pass
+    return moderngl.create_standalone_context()
+
+
+def _print_profile_report(stats: RunStats, *, vcam_device: str | None) -> None:
+    delta_mb = stats.final_rss_mb - stats.baseline_rss_mb
+    budget = "OK (< 500 MB)" if stats.peak_rss_mb < 500.0 else "ALTO (>= 500 MB)"
+    print("[Perfilado] Resumen de sesión en tiempo real:")
+    print(f"  Frames        : {stats.frames} en {stats.elapsed_s:.2f}s ({stats.avg_fps:.1f} FPS)")
+    print(
+        f"  Latencia med. : tracking={stats.avg_track_ms:.1f}ms | "
+        f"render={stats.avg_render_ms:.2f}ms | vcam={stats.avg_vcam_ms:.2f}ms"
+    )
+    print(
+        f"  Memoria RSS   : base={stats.baseline_rss_mb:.1f}MB | "
+        f"pico={stats.peak_rss_mb:.1f}MB | final={stats.final_rss_mb:.1f}MB | "
+        f"crecimiento={delta_mb:+.1f}MB [{budget}]"
+    )
+    if vcam_device:
+        print(f"  Cámara virtual: {vcam_device} ({stats.vcam_frames} frames enviados)")
 
 
 def run_avatar_loop(
@@ -56,20 +93,29 @@ def run_avatar_loop(
     headless: bool = False,
     max_frames: int = 0,
     mirror: bool = True,
+    virtual_cam: bool = False,
+    vcam_device: str | None = None,
+    vcam_width: int = 960,
+    vcam_height: int = 720,
+    vcam_bg: str = "green",
+    borderless: bool = False,
+    profile: bool = False,
 ) -> RunStats:
-    """Ejecuta el pipeline completo del Hito 2 (tracking -> retargeting -> avatar 3D)."""
+    """Ejecuta el pipeline completo (tracking -> retargeting -> avatar 3D -> ventana / cámara virtual)."""
     if bg_mode not in _BG_COLORS:
         raise ValueError(f"Fondo inválido: {bg_mode}")
     if camera_framing not in _CAM_MODES:
         raise ValueError(f"Encuadre inválido: {camera_framing}")
+    if vcam_bg not in VCAM_BG_COLORS:
+        raise ValueError(f"Fondo de cámara virtual inválido: {vcam_bg}")
 
     proc = psutil.Process(os.getpid())
     if image_path is not None:
         built = build_or_load_avatar(image_path, force=rebuild_avatar)
         status = "caché" if built.cached else f"generado en {built.elapsed_s:.2f}s"
-        print(f"[Hito 3] Avatar desde {image_path.name} ({status}): {built.glb_path}")
+        print(f"[Avatar] Desde {image_path.name} ({status}): {built.glb_path}")
         for note in built.notes:
-            print(f"[Hito 3] Aviso: {note}")
+            print(f"[Avatar] Aviso: {note}")
         resolved_glb = built.glb_path
     elif glb_path is not None:
         resolved_glb = glb_path
@@ -90,6 +136,9 @@ def run_avatar_loop(
 
     frames = 0
     track_total_s = 0.0
+    render_total_s = 0.0
+    vcam_total_s = 0.0
+    baseline_rss_mb = 0.0
     peak_rss_mb = 0.0
     t_start = time.perf_counter()
     t_last_log = t_start
@@ -98,12 +147,17 @@ def run_avatar_loop(
 
     calibration = CalibrationState()
     cur_bg = bg_mode
+    cur_vcam_bg = vcam_bg
     cur_cam_mode = camera_framing
     pip_enabled = show_cam
 
     window: GlfwWindow | None = None
+    egl_ctx: moderngl.Context | None = None
     avatar_renderer: SkinnedAvatarRenderer | None = None
     pip_quad: TexturedQuadRenderer | None = None
+    vcam_sink: VirtualCamSink | None = None
+    vcam_reader: OffscreenFrameReader | None = None
+    vcam_active_dev: str | None = None
     overlay_buf: np.ndarray | None = None
 
     mic = MicLipSync(MicConfig(device=mic_device, gain=mic_gain)) if enable_mic else None
@@ -116,20 +170,53 @@ def run_avatar_loop(
             enable_face=enable_face,
             hands_mode=hands_mode,
         ) as tracker:
+            render_ctx: moderngl.Context | None = None
             if not headless:
                 window = GlfwWindow(
                     win_width,
                     win_height,
-                    title="Curituber - Hito 2 (Avatar 3D)",
+                    title="Curituber",
                     transparent=True,
                     vsync=False,
+                    app_id="curituber",
+                    decorated=not borderless,
                 )
-                avatar_renderer = SkinnedAvatarRenderer(window.ctx, asset)
-                pip_quad = TexturedQuadRenderer(window.ctx, cam.actual_width, cam.actual_height)
+                render_ctx = window.ctx
+                avatar_renderer = SkinnedAvatarRenderer(render_ctx, asset)
+                pip_quad = TexturedQuadRenderer(render_ctx, cam.actual_width, cam.actual_height)
+            elif virtual_cam:
+                egl_ctx = _create_headless_context()
+                render_ctx = egl_ctx
+                avatar_renderer = SkinnedAvatarRenderer(render_ctx, asset)
+
+            if virtual_cam:
+                if render_ctx is None:
+                    raise RuntimeError("No hay contexto OpenGL disponible para la cámara virtual.")
+                vcam_sink = VirtualCamSink(
+                    VirtualCamConfig(
+                        width=vcam_width,
+                        height=vcam_height,
+                        fps=fps,
+                        device=vcam_device,
+                        bg_mode=cur_vcam_bg,
+                    )
+                )
+                vcam_active_dev = vcam_sink.open()
+                vcam_reader = OffscreenFrameReader(render_ctx, vcam_width, vcam_height)
                 print(
-                    "[Hito 2] Controles: [C] Calibrar | [V] Cámara PIP | "
-                    "[B] Fondo (transparent/green/dark) | [F] Encuadre | [Q/ESC] Salir"
+                    f"[VCam] Activa en {vcam_active_dev} "
+                    f"({vcam_width}x{vcam_height}@{fps}fps, fondo={cur_vcam_bg})"
                 )
+
+            if window is not None:
+                vcam_hint = " | [O] Fondo VCam" if vcam_sink is not None else ""
+                print(
+                    "[Curituber] Controles: [C] Calibrar | [V] Cámara PIP | "
+                    f"[B] Fondo (transparent/green/dark) | [F] Encuadre (auto/stream/upper/full){vcam_hint} | [Q/ESC] Salir"
+                )
+
+            baseline_rss_mb = proc.memory_info().rss / (1024.0 * 1024.0)
+            peak_rss_mb = baseline_rss_mb
 
             try:
                 while True:
@@ -172,6 +259,10 @@ def run_avatar_loop(
                             cur_cam_mode = _CAM_MODES[
                                 (_CAM_MODES.index(cur_cam_mode) + 1) % len(_CAM_MODES)
                             ]
+                        if vcam_sink is not None and window.key_just_pressed(glfw.KEY_O):
+                            cur_vcam_bg = VCAM_BG_ORDER[
+                                (VCAM_BG_ORDER.index(cur_vcam_bg) + 1) % len(VCAM_BG_ORDER)
+                            ]
 
                     dt = max(1e-6, t1 - t_prev_frame)
                     t_prev_frame = t1
@@ -185,6 +276,7 @@ def run_avatar_loop(
                         peak_rss_mb = rss_mb
 
                     if window is not None and avatar_renderer is not None:
+                        tr0 = time.perf_counter()
                         fb_w, fb_h = window.begin_frame(_BG_COLORS[cur_bg])
                         avatar_renderer.render(
                             pose,
@@ -208,33 +300,63 @@ def run_avatar_loop(
                             window.ctx.viewport = (fb_w - pip_w - 12, 12, pip_w, pip_h)
                             pip_quad.draw_rgb(overlay_buf)
                         window.end_frame()
+                        render_total_s += time.perf_counter() - tr0
+
+                    if (
+                        vcam_sink is not None
+                        and vcam_reader is not None
+                        and avatar_renderer is not None
+                    ):
+                        tv0 = time.perf_counter()
+                        vcam_reader.begin(VCAM_BG_COLORS[cur_vcam_bg])
+                        avatar_renderer.render(
+                            pose,
+                            aspect=vcam_reader.width / max(1, vcam_reader.height),
+                            camera_mode=cur_cam_mode,
+                        )
+                        vcam_sink.send_rgb(vcam_reader.read_rgb())
+                        vcam_total_s += time.perf_counter() - tv0
 
                     if t1 - t_last_log >= 1.0:
                         avg_ms = (track_total_s / frames) * 1000.0
+                        vcam_tag = f" | VCam={cur_vcam_bg}" if vcam_sink is not None else ""
                         print(
-                            f"[Hito 2] FPS={fps_ema:5.1f} | Pipe={avg_ms:4.1f}ms | "
+                            f"[Curituber] FPS={fps_ema:5.1f} | Pipe={avg_ms:4.1f}ms | "
                             f"RAM={rss_mb:5.1f}MB | Modo={tracking.posture.mode.value} "
-                            f"(Piernas={pose.lower_body_blend:.2f}) | Fondo={cur_bg}"
+                            f"(Piernas={pose.lower_body_blend:.2f}) | Fondo={cur_bg}{vcam_tag}"
                         )
                         t_last_log = t1
             finally:
+                if vcam_reader is not None:
+                    vcam_reader.release()
+                if vcam_sink is not None:
+                    vcam_sink.close()
                 if pip_quad is not None:
                     pip_quad.release()
                 if avatar_renderer is not None:
                     avatar_renderer.release()
                 if window is not None:
                     window.close()
+                if egl_ctx is not None:
+                    egl_ctx.release()
     finally:
         if mic is not None:
             mic.stop()
 
     elapsed_s = max(1e-6, time.perf_counter() - t_start)
     final_rss_mb = proc.memory_info().rss / (1024.0 * 1024.0)
-    return RunStats(
+    stats = RunStats(
         frames=frames,
         elapsed_s=elapsed_s,
         avg_fps=frames / elapsed_s,
         avg_track_ms=(track_total_s / max(1, frames)) * 1000.0,
         peak_rss_mb=peak_rss_mb,
         final_rss_mb=final_rss_mb,
+        baseline_rss_mb=baseline_rss_mb,
+        avg_render_ms=(render_total_s / max(1, frames)) * 1000.0,
+        avg_vcam_ms=(vcam_total_s / max(1, frames)) * 1000.0,
+        vcam_frames=vcam_sink.frames_sent if vcam_sink is not None else 0,
     )
+    if profile:
+        _print_profile_report(stats, vcam_device=vcam_active_dev)
+    return stats
