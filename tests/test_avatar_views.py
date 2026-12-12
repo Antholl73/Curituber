@@ -149,6 +149,21 @@ def _sheet(figures: list[np.ndarray]) -> np.ndarray:
     return np.concatenate(row, axis=1)
 
 
+def test_sheet_with_horizontal_floor_line_still_separates_every_figure() -> None:
+    """Una línea fina de suelo debajo de los pies no debe soldar las 4 vistas en una sola."""
+    sheet = _sheet([view.rgba for view in _found().values()])
+    # Línea gris de 3 px cruzando todo el ancho justo en la base de los pies
+    sheet[H + 38 : H + 41, :, :3] = (180, 180, 180)
+    crops = find_figures(sheet)
+    assert len(crops) == 4
+    for crop, color in zip(crops, (BLUE, GREEN, RED, YELLOW)):
+        colors = {tuple(c) for c in sheet[crop][:, :, :3].reshape(-1, 3)} - {
+            (255, 255, 255),
+            (180, 180, 180),
+        }
+        assert colors == {color}
+
+
 def test_every_figure_of_a_sheet_is_found_in_order() -> None:
     sheet = _sheet([view.rgba for view in _found().values()])
     crops = find_figures(sheet)

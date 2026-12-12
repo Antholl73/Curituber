@@ -27,6 +27,24 @@ def _drawn_pixels(rgba: np.ndarray) -> np.ndarray | None:
     return np.abs(rgba[:, :, :3].astype(np.int16) - background).max(axis=2) > _TOLERANCE
 
 
+def _strip_guide_lines(drawn: np.ndarray) -> np.ndarray:
+    """Quita líneas finas horizontales (suelo, marco o guías) que unen figuras vecinas."""
+    sh, sw = drawn.shape
+    u8 = drawn.astype(np.uint8)
+    # Lo que tiene grosor vertical suficiente pertenece al cuerpo; solo inspeccionamos trazos finos.
+    k_v = max(7, int(0.025 * sh))
+    thick = cv2.morphologyEx(u8, cv2.MORPH_OPEN, np.ones((k_v, 1), dtype=np.uint8))
+    thin = cv2.subtract(u8, thick)
+    # Cerrar micro-cortes JPEG y detectar líneas horizontales continuas largas (>= 10% del ancho).
+    thin_h = cv2.morphologyEx(thin, cv2.MORPH_CLOSE, np.ones((1, 5), dtype=np.uint8))
+    k_h = max(32, sw // 10)
+    h_lines = cv2.morphologyEx(thin_h, cv2.MORPH_OPEN, np.ones((1, k_h), dtype=np.uint8))
+    if not h_lines.any():
+        return drawn
+    kill = cv2.dilate(h_lines, np.ones((3, 1), dtype=np.uint8)) > 0
+    return drawn & ~(kill & (thick == 0))
+
+
 def find_figures(rgba: np.ndarray) -> list[Crop]:
     """Recortes de cada figura de izquierda a derecha; vacío si no es una hoja de vistas."""
     h, w = rgba.shape[:2]
@@ -35,6 +53,7 @@ def find_figures(rgba: np.ndarray) -> list[Crop]:
     drawn = _drawn_pixels(small)
     if drawn is None:
         return []
+    drawn = _strip_guide_lines(drawn)
 
     joined = cv2.morphologyEx(drawn.astype(np.uint8), cv2.MORPH_CLOSE, np.ones((3, 3), np.uint8))
     solid = ndimage.binary_fill_holes(joined)
