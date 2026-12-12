@@ -81,6 +81,12 @@ FINGER_POINT_MAP: dict[str, tuple[str, str]] = {
 }
 FINGER_EDITABLE_POINTS: tuple[str, ...] = tuple(FINGER_POINT_MAP)
 
+# Punto facial opcional (editable en zoom Cara; None guardado = sin boca).
+FACE_POINT_MAP: dict[str, str] = {
+    "boca": "mouth",
+}
+FACE_EDITABLE_POINTS: tuple[str, ...] = tuple(FACE_POINT_MAP)
+
 Box = tuple[float, float, float, float]
 # Nombre -> (x, y) en [0..1] de la imagen original, o None si el punto no se ve.
 ManualPoints = dict[str, tuple[float, float] | None]
@@ -103,7 +109,7 @@ def load_points(path: Path) -> ManualPoints | None:
         name: None if raw.get(name) is None else (float(raw[name][0]), float(raw[name][1]))
         for name in EDITABLE_POINTS
     }
-    for name in HAND_EDITABLE_POINTS:
+    for name in (*HAND_EDITABLE_POINTS, *FACE_EDITABLE_POINTS):
         if name in raw:
             val = raw[name]
             loaded[name] = None if val is None else (float(val[0]), float(val[1]))
@@ -167,6 +173,31 @@ def hand_guides_in_crop(manual: ManualPoints | None, crop_box: Box) -> ManualHan
                 float(np.clip((pt[1] - y) / h, 0.0, 1.0)),
             )
             out[side].setdefault(fname, {})[role] = uv
+    return out
+
+
+def face_points_in_crop(
+    manual: ManualPoints | None, crop_box: Box
+) -> dict[str, tuple[float, float] | None]:
+    """Convierte puntos faciales manuales al recorte frontal (`None` = ausente explícito)."""
+    out: dict[str, tuple[float, float] | None] = {}
+    if not manual:
+        return out
+    x, y, w, h = crop_box
+    if w <= 1e-6 or h <= 1e-6:
+        return out
+    for key, fname in FACE_POINT_MAP.items():
+        if key not in manual:
+            continue
+        pt = manual[key]
+        out[fname] = (
+            None
+            if pt is None
+            else (
+                float(np.clip((pt[0] - x) / w, 0.0, 1.0)),
+                float(np.clip((pt[1] - y) / h, 0.0, 1.0)),
+            )
+        )
     return out
 
 

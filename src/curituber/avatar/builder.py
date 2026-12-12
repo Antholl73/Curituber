@@ -8,6 +8,7 @@ from curituber.assets.models import MODEL_SPECS, ensure_models, get_models_dir
 from curituber.avatar.advice import review_import, review_views
 from curituber.avatar.body_grid import sample_body
 from curituber.avatar.character import VIEWS_DETAIL, build_from_image, build_from_views
+from curituber.avatar.face_features import DetectedFaceFeatures, detect_face_features
 from curituber.avatar.glb_writer import write_rigged_glb
 from curituber.avatar.landmarks import infer_character_layout
 from curituber.avatar.mesh_builder import RiggedCharacterMesh
@@ -15,6 +16,7 @@ from curituber.avatar.pose_points import (
     CHIN_LANDMARK,
     MIN_CONFIDENCE,
     ManualPoints,
+    face_points_in_crop,
     hand_guides_in_crop,
 )
 from curituber.avatar.side_profile import refine_chin_from_profiles
@@ -42,10 +44,23 @@ def _model_paths(keys: list[str], models_dir: Path | None, auto_download: bool) 
     return {k: folder / MODEL_SPECS[k].filename for k in keys}
 
 
+def _face_notes(face: DetectedFaceFeatures) -> list[str]:
+    if not face.has_mouth:
+        return [
+            "No se detectó boca en la referencia: no se animará (puedes marcarla en el editor con [M] → Cara)."
+        ]
+    return []
+
+
 def find_points(image: Path, *, models_dir: Path | None = None) -> ManualPoints:
-    """Puntos del cuerpo detectados, como punto de partida para corregirlos a mano."""
-    paths = _model_paths(["isnet", "pose_art"], models_dir, auto_download=True)
-    return detect_points(image, isnet_path=paths["isnet"], pose_path=paths["pose_art"])
+    """Puntos del cuerpo, manos y cara detectados como partida para corregirlos a mano."""
+    paths = _model_paths(["isnet", "pose_art", "face"], models_dir, auto_download=True)
+    return detect_points(
+        image,
+        isnet_path=paths["isnet"],
+        pose_path=paths["pose_art"],
+        face_path=paths["face"],
+    )
 
 
 def convert_image(
@@ -60,8 +75,9 @@ def convert_image(
     grid_height: int,
     max_tex_dim: int,
 ) -> None:
-    """Imagen -> recorte y pose -> partes -> malla riggeada -> .glb con su informe."""
-    paths = _model_paths(["isnet", "depth_small", "pose_art"], models_dir, auto_download)
+    """Imagen -> recorte y pose -> rasgos faciales -> partes -> malla riggeada -> .glb."""
+    paths = _model_paths(["isnet", "depth_small", "pose_art", "face"], models_dir, auto_download)
+    face_path = paths["face"] if paths["face"].is_file() else None
     seen = extract_reference_vision(
         image,
         isnet_path=paths["isnet"],
@@ -79,6 +95,16 @@ def convert_image(
     )
     if seen.views.sides and not has_manual_chin:
         layout = refine_chin_from_profiles(layout, seen.alpha, seen.views.sides)
+    manual_face = face_points_in_crop(manual_points, seen.views.front.crop_box)
+    face_feats = detect_face_features(
+        seen.rgba[:, :, :3],
+        seen.alpha,
+        layout,
+        pose_keypoints=seen.pose_keypoints,
+        face_model_path=face_path,
+        manual_face=manual_face,
+    )
+    layout = face_feats.apply_to_layout(layout)
     several = seen.views.count > 1
     detail = VIEWS_DETAIL if several else 1.0
     body = sample_body(seen.alpha, layout, grid_height=round(grid_height * detail))
@@ -91,7 +117,11 @@ def convert_image(
         mesh, atlas = build_from_image(
             seen.rgba, seen.alpha, seen.depth, layout, body, manual_fingers=manual_fingers
         )
-    notes = review_views(seen.views) + list(review_import(seen.alpha, layout, body.parts))
+    notes = (
+        review_views(seen.views)
+        + list(review_import(seen.alpha, layout, body.parts))
+        + _face_notes(face_feats)
+    )
     write_rigged_glb(
         mesh,
         atlas,
@@ -103,6 +133,7 @@ def convert_image(
             "full_body": layout.is_full_body,
             "pose": bool(layout.limbs),
             "fingers": _rigged_finger_counts(mesh),
+            "face_features": face_feats.to_metadata(layout),
             "notes": notes,
             "source_image": str(image.resolve()),
         },

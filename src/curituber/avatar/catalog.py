@@ -33,6 +33,7 @@ class CachedAvatar:
     source_image: Path | None
     has_manual_points: bool
     finger_counts: tuple[int, int] = (0, 0)
+    has_mouth: bool = True
 
     @property
     def source_exists(self) -> bool:
@@ -63,6 +64,8 @@ def inspect_cached_avatar(path: Path, cache_dir: Path | None = None) -> CachedAv
     pose_ok = info.get("pose")
     raw_f = info.get("fingers")
     fingers = (int(raw_f[0]), int(raw_f[1])) if isinstance(raw_f, list) and len(raw_f) == 2 else (0, 0)
+    raw_face = info.get("face_features")
+    has_mouth = bool((raw_face.get("mouth") or {}).get("present", True)) if isinstance(raw_face, dict) else True
     return CachedAvatar(
         path=path,
         name=_friendly_name(path),
@@ -77,6 +80,7 @@ def inspect_cached_avatar(path: Path, cache_dir: Path | None = None) -> CachedAv
         source_image=src_path,
         has_manual_points=has_pts,
         finger_counts=fingers,
+        has_mouth=has_mouth,
     )
 
 

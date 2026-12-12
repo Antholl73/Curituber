@@ -15,6 +15,7 @@ from curituber.avatar.character_views import (
     align_views,
     view_kind,
 )
+from curituber.avatar.face_features import detect_face_features
 from curituber.avatar.hand_rig import detect_hand_fingers
 from curituber.avatar.image_source import MAX_SHEET_DIM, load_reference_rgba
 from curituber.avatar.landmarks import LEFT_ARM_LIMB, RIGHT_ARM_LIMB, infer_character_layout
@@ -210,13 +211,19 @@ class _Cutout:
         return CharacterView(rgba, alpha, pose, self.crop_box)
 
 
-def detect_points(image_path: Path, *, isnet_path: Path, pose_path: Path) -> ManualPoints:
-    """Solo recorte y pose: puntos de partida (cuerpo, mentón y dedos) para corregirlos a mano."""
+def detect_points(
+    image_path: Path,
+    *,
+    isnet_path: Path,
+    pose_path: Path,
+    face_path: Path | None = None,
+) -> ManualPoints:
+    """Solo recorte y pose: puntos de partida (cuerpo, cara y dedos) para corregirlos a mano."""
     reader = _Reader(isnet_path, pose_path, prefer_gpu=False)
     figures = reader.look_all(image_path)
     front_cut = figures["front"]
     pose = front_cut.pose.copy() if front_cut.pose is not None else None
-    finger_pts: ManualPoints = {}
+    extra_pts: ManualPoints = {}
     if pose is not None:
         views = align_views({k: cut.finished() for k, cut in figures.items()})
         layout = infer_character_layout(views.front.alpha, pose)
@@ -224,6 +231,19 @@ def detect_points(image_path: Path, *, isnet_path: Path, pose_path: Path) -> Man
             layout = refine_chin_from_profiles(layout, views.front.alpha, views.sides)
         pose[CHIN_LANDMARK] = (layout.nose_xy[0], layout.chin_y, 1.0)
         bx, by, bw, bh = front_cut.crop_box
+
+        face_feats = detect_face_features(
+            views.front.rgba[:, :, :3],
+            views.front.alpha,
+            layout,
+            pose_keypoints=pose,
+            face_model_path=face_path if (face_path is not None and face_path.is_file()) else None,
+        )
+        box = face_feats.mouth
+        extra_pts["boca"] = (
+            (bx + box.center_uv[0] * bw, by + box.center_uv[1] * bh) if box.present else None
+        )
+
         key_by_role = {
             (side, fname, role): key for key, (side, fname, role) in HAND_POINT_MAP.items()
         }
@@ -244,9 +264,9 @@ def detect_points(image_path: Path, *, isnet_path: Path, pose_path: Path) -> Man
                     for role, (u, v) in role_uvs:
                         key = key_by_role.get((side, spec.name, role))
                         if key is not None:
-                            finger_pts[key] = (bx + u * bw, by + v * bh)
+                            extra_pts[key] = (bx + u * bw, by + v * bh)
     manual = to_manual(pose, front_cut.crop_box)
-    manual.update(finger_pts)
+    manual.update(extra_pts)
     return manual
 
 

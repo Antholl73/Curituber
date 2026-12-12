@@ -10,6 +10,8 @@ import numpy as np
 
 from curituber.avatar.pose_points import (
     EDITABLE_POINTS,
+    FACE_EDITABLE_POINTS,
+    FACE_POINT_MAP,
     HAND_EDITABLE_POINTS,
     HAND_POINT_MAP,
     ManualPoints,
@@ -21,8 +23,13 @@ _MIN_VIEW, _MAX_VIEW = 480, 900  # Lado mayor de la ventana, en píxeles
 _BACKDROP = 110.0
 _PICK_RADIUS = 0.04  # Distancia máxima al cursor para agarrar un punto (fracción de vista)
 _HAND_PICK_RADIUS = 0.026
-_MODES = ("body", "left_hand", "right_hand")
-_MODE_LABELS = {"body": "Cuerpo", "left_hand": "Mano izq (11 pts)", "right_hand": "Mano der (11 pts)"}
+_MODES = ("body", "left_hand", "right_hand", "face")
+_MODE_LABELS = {
+    "body": "Cuerpo",
+    "left_hand": "Mano izq (11 pts)",
+    "right_hand": "Mano der (11 pts)",
+    "face": "Cara (boca · clic der=sin boca)",
+}
 _BONES = (
     ("nariz", "menton"),
     ("hombro izq", "hombro der"),
@@ -179,11 +186,26 @@ class PointsModel:
                 self.position[name] = _default_hand_point(el, wr, side, fname, role, tip=saved_tip)
                 self.hidden.add(name)
 
+        self._explicit_face: set[str] = {n for n in FACE_EDITABLE_POINTS if n in points}
+        nx, ny = self.position["nariz"]
+        _, cy = self.position["menton"]
+        face_h = max(0.025, cy - ny)
+        face_defaults = {
+            "boca": (nx, float(np.clip(ny + 0.44 * face_h, 0.0, 1.0))),
+        }
+        for name in FACE_EDITABLE_POINTS:
+            raw = points.get(name)
+            if raw is not None:
+                self.position[name] = raw
+            else:
+                self.position[name] = face_defaults[name]
+                self.hidden.add(name)
+
         self._grabbed: str | None = None
         self._was_right = False
 
     def cycle_mode(self) -> str:
-        """Alterna entre vista de cuerpo completo y zoom de cada mano."""
+        """Alterna entre cuerpo completo, zoom de manos y zoom de cara (ojos/boca)."""
         self._grabbed = None
         self.mode = _MODES[(_MODES.index(self.mode) + 1) % len(_MODES)]
         return self.mode
@@ -193,12 +215,24 @@ class PointsModel:
             return ("muneca izq", *(k for k, (s, _, _) in HAND_POINT_MAP.items() if s == "left"))
         if self.mode == "right_hand":
             return ("muneca der", *(k for k, (s, _, _) in HAND_POINT_MAP.items() if s == "right"))
+        if self.mode == "face":
+            return ("nariz", "menton", *FACE_EDITABLE_POINTS)
         return tuple(EDITABLE_POINTS)
 
     def viewport(self, aspect: float = 1.0) -> tuple[float, float, float, float]:
         """Caja `(x0, y0, w, h)` en [0..1] de la imagen visible según el modo actual."""
         if self.mode == "body":
             return (0.0, 0.0, 1.0, 1.0)
+        if self.mode == "face":
+            nx, ny = self.position["nariz"]
+            _, cy = self.position["menton"]
+            face_h = max(0.035, cy - ny)
+            half_y = float(np.clip(2.2 * face_h, 0.08, 0.28))
+            half_x = half_y / max(0.25, aspect)
+            vw, vh = min(1.0, 2.0 * half_x), min(1.0, 2.0 * half_y)
+            x0 = float(np.clip(nx - 0.5 * vw, 0.0, 1.0 - vw))
+            y0 = float(np.clip((ny + 0.1 * face_h) - 0.5 * vh, 0.0, 1.0 - vh))
+            return (x0, y0, vw, vh)
         side = "left" if self.mode == "left_hand" else "right"
         el = self.position["codo izq" if side == "left" else "codo der"]
         wr = self.position["muneca izq" if side == "left" else "muneca der"]
@@ -236,10 +270,14 @@ class PointsModel:
         if left and self._grabbed is not None:
             self.position[self._grabbed] = (min(1.0, max(0.0, x)), min(1.0, max(0.0, y)))
             self.hidden.discard(self._grabbed)
+            if self._grabbed in FACE_POINT_MAP:
+                self._explicit_face.add(self._grabbed)
         if right and not self._was_right:
             name = self.nearest(x, y, pick_radius=pick_radius)
             if name is not None:
                 self.hidden ^= {name}
+                if name in FACE_POINT_MAP:
+                    self._explicit_face.add(name)
         self._was_right = right
 
     def result(self) -> ManualPoints:
@@ -249,6 +287,9 @@ class PointsModel:
         for n in HAND_EDITABLE_POINTS:
             if n not in self.hidden:
                 out[n] = self.position[n]
+        for n in FACE_EDITABLE_POINTS:
+            if n in self._explicit_face:
+                out[n] = None if n in self.hidden else self.position[n]
         return out
 
     def _offset(self, name: str, x: float, y: float) -> tuple[float, float]:
@@ -256,17 +297,20 @@ class PointsModel:
         return px - x, py - y
 
 
-def _point_style(name: str, hidden: bool, hand_mode: bool) -> tuple[tuple[int, int, int], int]:
+def _point_style(name: str, hidden: bool, mode: str) -> tuple[tuple[int, int, int], int]:
+    zoom = mode != "body"
     if hidden:
-        return (150, 150, 150), 5 if hand_mode else 6
-    if hand_mode and name in HAND_POINT_MAP:
+        return (150, 150, 150), 5 if zoom else 6
+    if mode in ("left_hand", "right_hand") and name in HAND_POINT_MAP:
         role = HAND_POINT_MAP[name][2]
         if role == "base":
             return (245, 200, 50), 5
         if role == "mid":
             return (255, 145, 45), 5
+    if name == "boca":
+        return (235, 85, 195), 6
     color = (40, 140, 255) if "izq" in name else (255, 70, 60)
-    return color, 6 if hand_mode else 5
+    return color, 6 if zoom else 5
 
 
 def _render_view(
@@ -277,10 +321,10 @@ def _render_view(
     vx, vy, vw, vh = view_box
     x0, y0 = int(round(vx * w)), int(round(vy * h))
     x1, y1 = max(x0 + 2, int(round((vx + vw) * w))), max(y0 + 2, int(round((vy + vh) * h)))
-    hand_mode = model.mode != "body"
+    hand_mode = model.mode in ("left_hand", "right_hand")
     canvas = (
         cv2.resize(base[y0:y1, x0:x1], (w, h), interpolation=cv2.INTER_CUBIC)
-        if hand_mode
+        if model.mode != "body"
         else base.copy()
     )
 
@@ -292,7 +336,12 @@ def _render_view(
         )
 
     active = model.active_points()
-    edges = _BONES if not hand_mode else _hand_edges("izq" if model.mode == "left_hand" else "der")
+    if model.mode == "body":
+        edges = _BONES
+    elif hand_mode:
+        edges = _hand_edges("izq" if model.mode == "left_hand" else "der")
+    else:
+        edges = (("nariz", "boca"), ("boca", "menton"))
 
     for a, b in edges:
         if a not in model.hidden and b not in model.hidden:
@@ -301,7 +350,7 @@ def _render_view(
             cv2.line(canvas, pixel(a), pixel(b), line_col, 1 if is_arch else 2, cv2.LINE_AA)
     for name in active:
         hidden = name in model.hidden
-        color, rad = _point_style(name, hidden, hand_mode)
+        color, rad = _point_style(name, hidden, model.mode)
         cv2.circle(canvas, pixel(name), rad + 2, (255, 255, 255), -1, cv2.LINE_AA)
         cv2.circle(canvas, pixel(name), rad, color, 1 if hidden else -1, cv2.LINE_AA)
         px, py = pixel(name)
@@ -310,14 +359,14 @@ def _render_view(
             label = _SHORT_HAND_LABELS.get(stem, stem)
             fscale = 0.38
         else:
-            label = name
+            label = f"{name} (ausente)" if (model.mode == "face" and hidden and name in FACE_POINT_MAP) else name
             fscale = 0.42
         for ink, width in (((0, 0, 0), 3), ((255, 255, 255), 1)):
             cv2.putText(
                 canvas, label, (px + 8, py - 5), cv2.FONT_HERSHEY_SIMPLEX, fscale, ink, width, cv2.LINE_AA
             )
 
-    banner = f"Modo: {_MODE_LABELS[model.mode]}  |  [M] cuerpo/manos  |  [Enter] guardar"
+    banner = f"Modo: {_MODE_LABELS[model.mode]}  |  [M] cuerpo/manos/cara  |  [Enter] guardar"
     for ink, width in (((0, 0, 0), 3), ((255, 255, 255), 1)):
         cv2.putText(canvas, banner, (10, 22), cv2.FONT_HERSHEY_SIMPLEX, 0.50, ink, width, cv2.LINE_AA)
     return canvas

@@ -186,9 +186,10 @@ def main(argv: list[str] | None = None) -> int:
         )
         mode = "FULL_BODY" if res.is_full_body else "UPPER_BODY"
         src_tag = "CACHE" if res.cached else f"BUILT vertices={res.vertex_count} tris={res.triangle_count}"
+        face_tag = f"boca={'si' if res.has_mouth else 'no'}"
         print(
             f"[Hito 3] {res.glb_path} | {src_tag} | tipo={mode} | "
-            f"pose={res.pose_detected} | vistas={res.view_count} | tiempo={res.elapsed_s:.2f}s"
+            f"pose={res.pose_detected} | vistas={res.view_count} | {face_tag} | tiempo={res.elapsed_s:.2f}s"
         )
         for note in res.notes:
             print(f"[Hito 3] Aviso: {note}")

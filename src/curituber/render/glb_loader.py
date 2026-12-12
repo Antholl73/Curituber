@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import io
 from pathlib import Path
 import numpy as np
@@ -31,6 +31,60 @@ _TYPE_COMPONENTS: dict[str, int] = {
 }
 
 
+@dataclass(frozen=True)
+class FaceRigMeta:
+    """Presencia, caja 3D en reposo y paleta bucal guardadas en el .glb."""
+
+    has_mouth: bool = True
+    mouth_uv: tuple[float, float] | None = None
+    mouth_radius_uv: tuple[float, float] | None = None
+    # Caja 3D (cx, cy, rx, ry) en metros del espacio de reposo frontal para animación de boca en GPU.
+    mouth_box: tuple[float, float, float, float] | None = None
+    chin_y: float = 1.45
+    cavity_rgb: tuple[float, float, float] = (0.16, 0.05, 0.06)
+
+    @property
+    def has_shader_face(self) -> bool:
+        return bool(self.has_mouth and self.mouth_box is not None)
+
+
+def _parse_face_rig_meta(gltf: pygltflib.GLTF2) -> FaceRigMeta:
+    extras = (gltf.asset.extras if gltf.asset is not None else None) or {}
+    info = extras.get("curituber") if isinstance(extras, dict) else None
+    raw = info.get("face_features") if isinstance(info, dict) else None
+    if not isinstance(raw, dict):
+        return FaceRigMeta()
+
+    def _pair(entry: dict, key: str) -> tuple[float, float] | None:
+        val = entry.get(key)
+        if isinstance(val, list) and len(val) == 2:
+            return (float(val[0]), float(val[1]))
+        return None
+
+    def _quad(entry: dict, key: str) -> tuple[float, float, float, float] | None:
+        val = entry.get(key)
+        if isinstance(val, list) and len(val) == 4:
+            return (float(val[0]), float(val[1]), float(val[2]), float(val[3]))
+        return None
+
+    def _rgb(key: str, default: tuple[float, float, float]) -> tuple[float, float, float]:
+        val = raw.get(key)
+        if isinstance(val, list) and len(val) == 3:
+            return (float(val[0]), float(val[1]), float(val[2]))
+        return default
+
+    mo = raw.get("mouth") or {}
+    has_m = bool(mo.get("present", True))
+    return FaceRigMeta(
+        has_mouth=has_m,
+        mouth_uv=_pair(mo, "center"),
+        mouth_radius_uv=_pair(mo, "radius"),
+        mouth_box=_quad(mo, "box_m") if has_m else None,
+        chin_y=float(raw.get("chin_y_m", 1.45)),
+        cavity_rgb=_rgb("cavity_rgb", (0.16, 0.05, 0.06)),
+    )
+
+
 @dataclass
 class SkinnedAvatarAsset:
     """Datos listos en memoria de un avatar .glb con esqueleto."""
@@ -51,6 +105,7 @@ class SkinnedAvatarAsset:
     rest_rotations: np.ndarray  # (J, 4) float32 [x, y, z, w]
     rest_scales: np.ndarray  # (J, 3) float32
     inverse_bind_matrices: np.ndarray  # (J, 4, 4) float32 row-major
+    face_rig: FaceRigMeta = field(default_factory=FaceRigMeta)
 
 
 def _read_accessor(gltf: pygltflib.GLTF2, blob: bytes, acc_idx: int) -> np.ndarray:
@@ -214,4 +269,5 @@ def load_glb_avatar(glb_path: Path) -> SkinnedAvatarAsset:
         rest_rotations=rest_rotations,
         rest_scales=rest_scales,
         inverse_bind_matrices=ibm,
+        face_rig=_parse_face_rig_meta(gltf),
     )

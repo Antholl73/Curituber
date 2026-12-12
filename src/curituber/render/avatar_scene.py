@@ -13,77 +13,8 @@ from curituber.core.math3d import (
     quat_normalize,
 )
 from curituber.core.types import AvatarPose
+from curituber.render.face_shader import MAX_JOINTS, SKIN_FRAG_SHADER, SKIN_VERT_SHADER
 from curituber.render.glb_loader import SkinnedAvatarAsset
-
-
-MAX_JOINTS = 64
-
-_SKIN_VERT_SHADER = f"""
-#version 330 core
-in vec3 in_pos;
-in vec3 in_normal;
-in vec4 in_color;
-in vec2 in_uv;
-in ivec4 in_joints;
-in vec4 in_weights;
-
-uniform mat4 u_view;
-uniform mat4 u_proj;
-uniform mat4 u_joints[{MAX_JOINTS}];
-
-out vec3 v_normal;
-out vec4 v_color;
-out vec2 v_uv;
-
-void main() {{
-    mat4 skin =
-        in_weights.x * u_joints[in_joints.x] +
-        in_weights.y * u_joints[in_joints.y] +
-        in_weights.z * u_joints[in_joints.z] +
-        in_weights.w * u_joints[in_joints.w];
-
-    vec4 world_pos = skin * vec4(in_pos, 1.0);
-    mat3 normal_mat = mat3(skin);
-    v_normal = normalize(normal_mat * in_normal);
-    v_color = in_color;
-    v_uv = in_uv;
-    gl_Position = u_proj * u_view * world_pos;
-}}
-"""
-
-_SKIN_FRAG_SHADER = """
-#version 330 core
-uniform vec4 u_base_color;
-uniform int u_has_tex;
-uniform sampler2D u_tex;
-
-in vec3 v_normal;
-in vec4 v_color;
-in vec2 v_uv;
-
-out vec4 frag_color;
-
-void main() {
-    vec3 n = normalize(v_normal);
-    vec3 key_dir = normalize(vec3(0.45, 0.70, 0.65));
-    vec3 rim_dir = normalize(vec3(-0.55, 0.35, -0.70));
-
-    float key_diff = max(dot(n, key_dir), 0.0);
-    float rim_diff = max(dot(n, rim_dir), 0.0) * 0.35;
-    float hemi = 0.5 + 0.5 * n.y;
-    vec3 light = vec3(0.32, 0.35, 0.40) * hemi + vec3(0.78, 0.76, 0.74) * key_diff + vec3(0.35, 0.55, 0.85) * rim_diff;
-
-    vec4 albedo = v_color * u_base_color;
-    if (u_has_tex == 1) {
-        albedo *= texture(u_tex, v_uv);
-        light = max(light, vec3(0.74));
-    }
-    if (albedo.a < 0.05) {
-        discard;
-    }
-    frag_color = vec4(albedo.rgb * min(light, vec3(1.12)), albedo.a);
-}
-"""
 
 
 def compute_skin_matrices(
@@ -105,6 +36,7 @@ def compute_skin_matrices(
     trans = trans_buf if trans_buf is not None else np.empty((3,), dtype=np.float32)
     scale = scale_buf if scale_buf is not None else np.empty((3,), dtype=np.float32)
 
+    face_rig = asset.face_rig
     for j in range(n_joints):
         cname = asset.canonical_names[j]
         np.copyto(trans, asset.rest_translations[j])
@@ -112,8 +44,10 @@ def compute_skin_matrices(
         np.copyto(scale, asset.rest_scales[j])
 
         if cname is not None and cname in pose.local_rotations:
-            delta_rot = pose.local_rotations[cname]
-            rot = quat_normalize(quat_mul(rot, delta_rot))
+            skip_face = cname == "jaw" and not face_rig.has_mouth
+            if not skip_face:
+                delta_rot = pose.local_rotations[cname]
+                rot = quat_normalize(quat_mul(rot, delta_rot))
 
         if cname == "hips":
             trans += pose.root_translation
@@ -144,7 +78,7 @@ class SkinnedAvatarRenderer:
     def __init__(self, ctx: moderngl.Context, asset: SkinnedAvatarAsset) -> None:
         self._ctx = ctx
         self._asset = asset
-        self._prog = ctx.program(vertex_shader=_SKIN_VERT_SHADER, fragment_shader=_SKIN_FRAG_SHADER)
+        self._prog = ctx.program(vertex_shader=SKIN_VERT_SHADER, fragment_shader=SKIN_FRAG_SHADER)
 
         self._vbo_pos = ctx.buffer(np.ascontiguousarray(asset.positions, dtype=np.float32).tobytes())
         self._vbo_nrm = ctx.buffer(np.ascontiguousarray(asset.normals, dtype=np.float32).tobytes())
@@ -178,6 +112,7 @@ class SkinnedAvatarRenderer:
             self._prog["u_has_tex"].value = 0
 
         self._prog["u_base_color"].value = asset.base_color
+        self._upload_face_rig_static()
         self._joint_mats = np.tile(np.eye(4, dtype=np.float32), (MAX_JOINTS, 1, 1))
         self._global_buf = np.empty((MAX_JOINTS, 4, 4), dtype=np.float32)
         self._trans_buf = np.empty((3,), dtype=np.float32)
@@ -185,6 +120,22 @@ class SkinnedAvatarRenderer:
         self._cam_eye = np.zeros((3,), dtype=np.float32)
         self._cam_target = np.zeros((3,), dtype=np.float32)
         self._cam_up = np.array([0.0, 1.0, 0.0], dtype=np.float32)
+
+    def _set_uniform(self, name: str, value: object) -> None:
+        if name in self._prog:
+            self._prog[name].value = value
+
+    def _upload_face_rig_static(self) -> None:
+        fr = self._asset.face_rig
+        zero4 = (0.0, 0.0, 0.0, 0.0)
+        self._set_uniform("u_mouth", fr.mouth_box if (fr.has_mouth and fr.mouth_box) else zero4)
+        self._set_uniform("u_chin_y", float(fr.chin_y))
+        self._set_uniform("u_cavity_rgb", fr.cavity_rgb)
+
+    def _upload_face_pose(self, pose: AvatarPose) -> None:
+        fr = self._asset.face_rig
+        self._set_uniform("u_mouth_open", float(np.clip(pose.mouth_open, 0.0, 1.0)) if fr.has_mouth else 0.0)
+        self._set_uniform("u_smile", float(np.clip(pose.smile, 0.0, 1.0)) if fr.has_mouth else 0.0)
 
     def render(
         self,
@@ -219,6 +170,7 @@ class SkinnedAvatarRenderer:
         self._prog["u_view"].write(np.ascontiguousarray(view.T, dtype=np.float32).tobytes())
         self._prog["u_proj"].write(np.ascontiguousarray(proj.T, dtype=np.float32).tobytes())
         self._prog["u_joints"].write(np.ascontiguousarray(self._joint_mats, dtype=np.float32).tobytes())
+        self._upload_face_pose(pose)
 
         if self._texture is not None:
             self._texture.use(location=0)

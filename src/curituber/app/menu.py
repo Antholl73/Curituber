@@ -78,6 +78,10 @@ def _kind_label(item: CachedAvatar) -> str:
     return "externo"
 
 
+def _face_label(has_mouth: bool) -> str:
+    return "boca" if has_mouth else "sin boca"
+
+
 class TerminalMenu:
     """Interfaz TUI ligera con recuadros y navegación por flechas o atajos."""
 
@@ -185,9 +189,11 @@ class TerminalMenu:
         kind = "cuerpo completo" if res.is_full_body else "solo torso"
         f_l, f_r = res.finger_counts
         fingers_txt = f" · dedos={f_l}+{f_r}" if (f_l or f_r) else ""
+        face_txt = _face_label(res.has_mouth)
         summary = [
             f"Archivo : {res.glb_path.name} [{tag}]",
             f"Detalle : {kind} · {res.view_count} vista(s){fingers_txt} · {res.elapsed_s:.2f}s",
+            f"Rostro  : {face_txt}",
         ]
         for note in res.notes:
             summary.append(f"Aviso   : {note}")
@@ -293,6 +299,7 @@ class TerminalMenu:
             f"Tamaño / Fecha: {item.size_mb:.2f} MB  ·  {mtime}",
             f"Geometría     : {item.vertices} vértices · {item.triangles} triángulos",
             f"Tipo / Vistas : {_kind_label(item)} · {item.view_count} vista(s) · dedos: {fingers_line}",
+            f"Rostro        : {_face_label(item.has_mouth)}",
             f"Imagen origen : {src_txt}",
             f"Puntos a mano : {'sí' if item.has_manual_points else 'no'}",
         ]
