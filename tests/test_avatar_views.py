@@ -164,6 +164,64 @@ def test_sheet_with_horizontal_floor_line_still_separates_every_figure() -> None
         assert colors == {color}
 
 
+def test_stylized_4view_sheet_resolves_weak_profiles_and_proportional_back_hips(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Si RTMPose confunde espalda estilizada con frente y falla en perfiles, silueta y contraste los separan."""
+    found = _found()
+    front = found["front"]
+    back = found["back"]
+    left = found["left"]
+    right = found["right"]
+
+    # Dar contraste facial al frente (ojos/pico) y espalda lisa sin rostro; añadir saliente frontal en perfiles.
+    f_rgba = front.rgba.copy()
+    cv2.circle(f_rgba, (140, 56), 6, (255, 255, 255, 255), -1)
+    cv2.circle(f_rgba, (160, 56), 6, (255, 255, 255, 255), -1)
+    cv2.ellipse(f_rgba, (150, 74), (16, 8), 0, 0, 360, (240, 170, 20, 255), -1)
+
+    b_rgba = back.rgba.copy()
+    b_rgba[b_rgba[:, :, 3] > 0, :3] = (20, 20, 25)
+
+    l_rgba = left.rgba.copy()
+    cv2.fillPoly(l_rgba, [np.array([[20, 70], [65, 62], [65, 78]])], (240, 170, 20, 255))
+    r_rgba = right.rgba.copy()
+    cv2.fillPoly(r_rgba, [np.array([[180, 70], [135, 62], [135, 78]])], (240, 170, 20, 255))
+
+    sheet = _sheet([f_rgba, l_rgba, b_rgba, r_rgba])
+    path = tmp_path / "stylized.png"
+    Image.fromarray(sheet[:, :, :3]).save(path)
+
+    # Espalda falsamente marcada como "front" y perfiles sin pose fiable (`None`).
+    confused_back_pose = front.pose_keypoints.copy()
+    confused_back_pose[:, 2] *= 0.45
+    poses = [front.pose_keypoints, None, confused_back_pose, None]
+    _fake_models(monkeypatch, poses)
+
+    views_dict = vision._Reader(tmp_path, tmp_path).look_all(path)
+    assert set(views_dict) == {"front", "left", "back", "right"}
+    assert views_dict["front"].crop_box[0] < 0.25
+
+    # Aunque la espalda sin separación de piernas parezca "solo torso", BackAlignment hereda la altura de cadera.
+    from curituber.avatar.parts import L_LEG
+    from curituber.avatar.view_align import BackAlignment
+
+    f_view = views_dict["front"].finished()
+    b_view = views_dict["back"].finished().mirrored()
+    f_view = CharacterView(f_view.rgba, f_view.alpha, front.pose_keypoints, f_view.crop_box)
+    # Quitar caderas y piernas de espalda para simular silueta cerrada atrás (falda/pingüino)
+    b_flat_alpha = b_view.alpha.copy()
+    ys_b = np.flatnonzero(b_flat_alpha.any(axis=1))
+    b_flat_alpha[int(0.6 * (ys_b[-1] - ys_b[0])) + ys_b[0] : ys_b[-1], 70:140] = 1.0
+    b_view = CharacterView(b_view.rgba, b_flat_alpha, None, b_view.crop_box)
+    layout = _layout(f_view)
+    assert layout.is_full_body is True
+    body = sample_body(f_view.alpha, layout, grid_height=120)
+    align = BackAlignment(body, f_view, layout, b_view)
+    leg_uv = align.locate(L_LEG, body.parts.labels == L_LEG)
+    assert float(leg_uv[:, 1].min()) < 0.72
+
+
 def test_every_figure_of_a_sheet_is_found_in_order() -> None:
     sheet = _sheet([view.rgba for view in _found().values()])
     crops = find_figures(sheet)

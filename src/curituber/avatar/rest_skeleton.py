@@ -55,16 +55,16 @@ def fit_rest_skeleton(layout: CharacterLayout) -> dict[str, Joint]:
     head_y = max(chin_y, neck_y + 0.03)
     head_y = min(head_y, neck_y + 0.45 * max(0.10, top_y - neck_y))
 
-    half_shoulders = max(0.09, 0.5 * layout.length_m(layout.sh_l, layout.sh_r))
-    upper = _longest(layout, (layout.sh_l, layout.el_l), (layout.sh_r, layout.el_r), 0.11, 0.42)
-    lower = _longest(layout, (layout.el_l, layout.wr_l), (layout.el_r, layout.wr_r), 0.11, 0.42)
+    half_shoulders = max(0.08, 0.5 * layout.length_m(layout.sh_l, layout.sh_r))
+    upper = _longest(layout, (layout.sh_l, layout.el_l), (layout.sh_r, layout.el_r), 0.06, 0.42)
+    lower = _longest(layout, (layout.el_l, layout.wr_l), (layout.el_r, layout.wr_r), 0.06, 0.42)
 
     thigh, shin, half_hips = 0.40, 0.41, 0.10
     if layout.is_full_body:
         thighs = (layout.hip_l, layout.kn_l), (layout.hip_r, layout.kn_r)
         shins = (layout.kn_l, layout.an_l), (layout.kn_r, layout.an_r)
-        thigh = _longest(layout, *thighs, 0.12, 0.9)
-        shin = _longest(layout, *shins, 0.12, 0.9)
+        thigh = _longest(layout, *thighs, 0.05, 0.9)
+        shin = _longest(layout, *shins, 0.05, 0.9)
         half_hips = max(0.06, 0.5 * layout.length_m(layout.hip_l, layout.hip_r))
 
     return {

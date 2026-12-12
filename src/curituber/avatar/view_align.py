@@ -66,6 +66,13 @@ class BackAlignment:
         }
         self._front_axis = self._trunk_axis(layout, front.alpha)
         self._back_axis = self._trunk_axis(self._back, back.alpha)
+        # Si el frente es cuerpo completo pero falda/capa/silueta ocultó las piernas atrás,
+        # usar la proporción vertical real de cadera del frente en lugar de 0.95*alto.
+        if layout.is_full_body and not self._back.is_full_body:
+            f_sh, f_hip, f_bot = self._front_axis[2, 1], self._front_axis[1, 1], self._front_axis[0, 1]
+            b_sh, b_bot = self._back_axis[2, 1], self._back_axis[0, 1]
+            t_hip = float(np.clip((f_hip - f_bot) / max(1e-3, f_sh - f_bot), 0.15, 0.85))
+            self._back_axis[1, 1] = b_bot + t_hip * (b_sh - b_bot)
 
     @staticmethod
     def _trunk_axis(layout: CharacterLayout, alpha: np.ndarray) -> np.ndarray:

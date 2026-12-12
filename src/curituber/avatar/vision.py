@@ -24,6 +24,7 @@ from curituber.avatar.matting import (
     flat_background_color,
     has_usable_alpha,
     prune_small_islands,
+    recover_flat_bg_attached,
     repair_interior,
     segment_foreground_isnet,
 )
@@ -65,6 +66,116 @@ class VisionExtraction:
         return self.views.front.pose_keypoints
 
 
+def _fg_aspect(alpha: np.ndarray) -> float:
+    mask = alpha >= 0.35
+    ys, xs = np.nonzero(mask)
+    if len(xs) < 8:
+        return 1.0
+    w = float(xs.max() - xs.min() + 1)
+    h = float(ys.max() - ys.min() + 1)
+    return w / max(1.0, h)
+
+
+def _front_face_score(cut: _Cutout) -> float:
+    """Puntuación más alta en la vista frontal real (ojos/pico/rostro vs espalda lisa)."""
+    h, w = cut.alpha.shape
+    upper = cut.alpha[: max(2, int(0.55 * h))] >= 0.35
+    rgb_u = cut.rgb[: upper.shape[0]].astype(np.float32)
+    if np.any(upper):
+        gray = 0.299 * rgb_u[:, :, 0] + 0.587 * rgb_u[:, :, 1] + 0.114 * rgb_u[:, :, 2]
+        gx = np.abs(cv2.Sobel(gray, cv2.CV_32F, 1, 0, ksize=3))
+        gy = np.abs(cv2.Sobel(gray, cv2.CV_32F, 0, 1, ksize=3))
+        detail = float(np.mean(np.hypot(gx, gy)[upper])) + 0.5 * float(np.std(rgb_u[upper]))
+    else:
+        detail = 0.0
+    pose_conf = 0.0
+    if cut.pose is not None:
+        pose_conf = float(cut.pose[[0, 1, 2, 5, 6, 11, 12], 2].mean())
+    return detail + 45.0 * pose_conf
+
+
+def _profile_faces_left(cut: _Cutout) -> bool:
+    """True si un perfil lateral mira hacia la izquierda de la imagen (costado izq visible)."""
+    alpha = cut.alpha >= 0.35
+    h, w = alpha.shape
+    ys, xs = np.nonzero(alpha)
+    if len(xs) < 16:
+        return True
+    y_min, y_max = int(ys.min()), int(ys.max())
+    span = max(8, y_max - y_min)
+    lower_mask = alpha & (np.arange(h)[:, None] >= y_min + int(0.55 * span))
+    lower_xs = np.nonzero(lower_mask)[1]
+    spine_x = float(np.median(lower_xs if len(lower_xs) else xs))
+
+    upper_y1 = min(h, y_min + int(0.45 * span))
+    upper_xs = np.nonzero(alpha[y_min:upper_y1])[1]
+    if len(upper_xs) < 8:
+        return True
+    reach_left = spine_x - float(upper_xs.min())
+    reach_right = float(upper_xs.max()) - spine_x
+    asym = (reach_left - reach_right) / max(1.0, float(xs.max() - xs.min()))
+
+    rgb_u = cut.rgb[y_min:upper_y1].astype(np.float32)
+    col_u = np.arange(w)[None, :]
+    l_mask = alpha[y_min:upper_y1] & (col_u < spine_x)
+    r_mask = alpha[y_min:upper_y1] & (col_u > spine_x)
+    l_lum = float(np.mean(rgb_u[l_mask])) if np.any(l_mask) else 0.0
+    r_lum = float(np.mean(rgb_u[r_mask])) if np.any(r_mask) else 0.0
+    lum_diff = (l_lum - r_lum) / 255.0
+    return (asym + 0.35 * lum_diff) >= 0.0
+
+
+def _classify_sheet_cuts(cuts: list[_Cutout]) -> dict[str, _Cutout]:
+    """Asigna front/back/left/right a las figuras de una hoja combinando pose y silueta."""
+    if len(cuts) < 2:
+        return {}
+    kinds = [view_kind(cut.pose, cut.alpha.shape) for cut in cuts]
+    front_idxs = [i for i, k in enumerate(kinds) if k == "front"]
+    if not front_idxs:
+        return {}
+
+    front_scores = {i: _front_face_score(cuts[i]) for i in front_idxs}
+    front_i = max(front_idxs, key=lambda i: front_scores[i])
+    best_front_score = front_scores[front_i]
+
+    resolved: list[str | None] = list(kinds)
+    # Si RTMPose confundió una espalda estilizada con otro "front", reclasificarla si tiene
+    # claramente menos detalle facial que el frente real.
+    has_other_views = any(k in ("back", "left", "right") for k in kinds) or len(cuts) >= 3
+    if "back" not in resolved and has_other_views:
+        for i in front_idxs:
+            if i == front_i:
+                continue
+            if front_scores[i] < 0.72 * best_front_score:
+                resolved[i] = "back"
+
+    front_asp = _fg_aspect(cuts[front_i].alpha)
+    has_back_or_profile = ("back" in resolved) or any(
+        i != front_i and _fg_aspect(cuts[i].alpha) < 0.78 * front_asp for i in range(len(cuts))
+    )
+    if has_back_or_profile:
+        for i, cut in enumerate(cuts):
+            if resolved[i] is not None:
+                continue
+            asp = _fg_aspect(cut.alpha)
+            if asp >= 0.78 * front_asp and "back" not in resolved:
+                resolved[i] = "back"
+            elif asp < 0.78 * front_asp:
+                resolved[i] = "left" if _profile_faces_left(cut) else "right"
+
+        # Si quedaron dos perfiles sin resolver hacia el mismo lado, desempatar por orden o contraste.
+        side_idxs = [i for i, k in enumerate(resolved) if k in ("left", "right")]
+        if len(side_idxs) == 2 and resolved[side_idxs[0]] == resolved[side_idxs[1]]:
+            a, b = side_idxs
+            resolved[a], resolved[b] = ("left", "right") if _profile_faces_left(cuts[a]) else ("right", "left")
+
+    found: dict[str, _Cutout] = {}
+    for cut, kind in zip(cuts, resolved):
+        if kind is not None:
+            found.setdefault(kind, cut)
+    return found
+
+
 @dataclass(frozen=True)
 class _Reader:
     """Modelos y ajustes para interpretar cada figura de la imagen."""
@@ -82,8 +193,11 @@ class _Reader:
         rgb = figure[:, :, :3]
         if not self.force_matting and has_usable_alpha(figure):
             alpha = prune_small_islands(figure[:, :, 3].astype(np.float32) / 255.0)
+            bg = flat_background_color(rgb)
         else:
             alpha = segment_foreground_isnet(rgb, self.isnet_path, prefer_gpu=self.prefer_gpu)
+            bg = flat_background_color(rgb)
+            alpha = recover_flat_bg_attached(rgb, alpha, bg)
 
         cut = np.dstack([rgb, np.clip(alpha * 255.0, 0.0, 255.0).astype(np.uint8)])
         cut, (x, y, w, h) = _tight_crop_and_resize(cut, max_dim=self.max_dim)
@@ -101,21 +215,19 @@ class _Reader:
                 w * fig_w / full_w,
                 h * fig_h / full_h,
             ),
-            background=flat_background_color(rgb),
+            background=bg,
         )
 
     def look_all(self, image_path: Path) -> dict[str, _Cutout]:
         """Figuras por tipo de vista; una imagen normal solo tiene la frontal."""
         rgba = load_reference_rgba(image_path, max_dim=MAX_SHEET_DIM)
-        found: dict[str, _Cutout] = {}
-        for crop in find_figures(rgba):
-            cut = self.look(rgba, crop)
-            kind = view_kind(cut.pose, cut.alpha.shape)
-            if kind is not None:
-                found.setdefault(kind, cut)
-        # Dos frentes no son dos vistas: pueden ser dos personajes en la misma imagen.
-        if "front" in found and len(found) > 1:
-            return found
+        crops = find_figures(rgba)
+        if len(crops) >= 2:
+            cuts = [self.look(rgba, crop) for crop in crops]
+            found = _classify_sheet_cuts(cuts)
+            # Dos frentes idénticos sin espalda/perfiles no son vistas: pueden ser dos personas.
+            if "front" in found and len(found) > 1:
+                return found
         return {"front": self.look(load_reference_rgba(image_path))}
 
 
@@ -211,6 +323,32 @@ class _Cutout:
         return CharacterView(rgba, alpha, pose, self.crop_box)
 
 
+_BOX_FIGURE: dict[str, tuple[float, float]] = {
+    "nariz": (0.50, 0.11),
+    "menton": (0.50, 0.17),
+    "hombro izq": (0.64, 0.24),
+    "hombro der": (0.36, 0.24),
+    "codo izq": (0.76, 0.38),
+    "codo der": (0.24, 0.38),
+    "muneca izq": (0.85, 0.50),
+    "muneca der": (0.15, 0.50),
+    "cadera izq": (0.59, 0.52),
+    "cadera der": (0.41, 0.52),
+    "rodilla izq": (0.60, 0.72),
+    "rodilla der": (0.40, 0.72),
+    "tobillo izq": (0.60, 0.93),
+    "tobillo der": (0.40, 0.93),
+}
+
+
+def _fallback_in_crop(crop_box: Box) -> ManualPoints:
+    bx, by, bw, bh = crop_box
+    return {
+        name: (float(np.clip(bx + fx * bw, 0.0, 1.0)), float(np.clip(by + fy * bh, 0.0, 1.0)))
+        for name, (fx, fy) in _BOX_FIGURE.items()
+    }
+
+
 def detect_points(
     image_path: Path,
     *,
@@ -223,9 +361,25 @@ def detect_points(
     figures = reader.look_all(image_path)
     front_cut = figures["front"]
     pose = front_cut.pose.copy() if front_cut.pose is not None else None
+
+    # Si es una hoja donde falló reconocer "front", acotar la caja al primer personaje izquierdo.
+    if len(figures) == 1:
+        rgba_sheet = load_reference_rgba(image_path, max_dim=MAX_SHEET_DIM)
+        sheet_crops = find_figures(rgba_sheet)
+        if len(sheet_crops) >= 2:
+            left_cut = reader.look(rgba_sheet, sheet_crops[0])
+            if pose is None or (
+                left_cut.pose is not None
+                and float(left_cut.pose[:, 2].mean()) >= float(pose[:, 2].mean())
+            ):
+                front_cut = left_cut
+                pose = front_cut.pose.copy() if front_cut.pose is not None else None
+
     extra_pts: ManualPoints = {}
     if pose is not None:
-        views = align_views({k: cut.finished() for k, cut in figures.items()})
+        views = align_views(
+            {**{k: cut.finished() for k, cut in figures.items()}, "front": front_cut.finished()}
+        )
         layout = infer_character_layout(views.front.alpha, pose)
         if views.sides:
             layout = refine_chin_from_profiles(layout, views.front.alpha, views.sides)
@@ -266,6 +420,12 @@ def detect_points(
                         if key is not None:
                             extra_pts[key] = (bx + u * bw, by + v * bh)
     manual = to_manual(pose, front_cut.crop_box)
+    core_keys = ("nariz", "hombro izq", "hombro der", "cadera izq", "cadera der")
+    if sum(manual.get(k) is not None for k in core_keys) < 3:
+        fallback = _fallback_in_crop(front_cut.crop_box)
+        for k, pt in fallback.items():
+            if manual.get(k) is None:
+                manual[k] = pt
     manual.update(extra_pts)
     return manual
 

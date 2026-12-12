@@ -21,6 +21,7 @@ class GlfwWindow:
         *,
         app_id: str = "curituber",
         decorated: bool = True,
+        resizable: bool = True,
     ) -> None:
         if not glfw.init():
             raise RuntimeError("No se pudo inicializar GLFW (¿sesión gráfica activa?)")
@@ -28,6 +29,8 @@ class GlfwWindow:
         glfw.window_hint(glfw.CONTEXT_VERSION_MAJOR, 3)
         glfw.window_hint(glfw.CONTEXT_VERSION_MINOR, 3)
         glfw.window_hint(glfw.OPENGL_PROFILE, glfw.OPENGL_CORE_PROFILE)
+        if hasattr(glfw, "RESIZABLE"):
+            glfw.window_hint(glfw.RESIZABLE, glfw.TRUE if resizable else glfw.FALSE)
         if sys.platform == "darwin" and hasattr(glfw, "OPENGL_FORWARD_COMPAT"):
             glfw.window_hint(glfw.OPENGL_FORWARD_COMPAT, glfw.TRUE)
         if transparent:
@@ -50,7 +53,29 @@ class GlfwWindow:
 
         self._window = window
         self._prev_keys: dict[int, bool] = {}
+        self._scroll_y: float = 0.0
+        glfw.set_scroll_callback(window, self._on_scroll)
         self.ctx: moderngl.Context = moderngl.create_context()
+
+    def _on_scroll(self, _window: object, _xoff: float, yoff: float) -> None:
+        self._scroll_y += float(yoff)
+
+    def consume_scroll(self) -> float:
+        """Devuelve el desplazamiento vertical acumulado de rueda y lo reinicia."""
+        val = self._scroll_y
+        self._scroll_y = 0.0
+        return val
+
+    def window_size(self) -> tuple[int, int]:
+        w, h = glfw.get_window_size(self._window)
+        return max(1, int(w)), max(1, int(h))
+
+    def framebuffer_size(self) -> tuple[int, int]:
+        w, h = glfw.get_framebuffer_size(self._window)
+        return max(1, int(w)), max(1, int(h))
+
+    def key_down(self, key: int) -> bool:
+        return glfw.get_key(self._window, key) == glfw.PRESS
 
     def should_close(self) -> bool:
         if glfw.window_should_close(self._window):

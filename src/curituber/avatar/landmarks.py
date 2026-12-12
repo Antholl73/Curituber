@@ -270,6 +270,16 @@ def infer_character_layout(
     kn_r = seen.get(RIGHT_KNEE, (hip_r[0], hip_y + 0.50 * drop))
     an_l = seen.get(LEFT_ANKLE, (kn_l[0], hip_y + 0.93 * drop))
     an_r = seen.get(RIGHT_ANKLE, (kn_r[0], hip_y + 0.93 * drop))
+    if full:
+        # Evitar inversión de pierna cuando RTMPose coloca una rodilla por encima de la cadera.
+        if kn_l[1] < hip_l[1] + 0.015:
+            kn_l = (kn_l[0], min(guess.bottom_y - 0.02, hip_l[1] + 0.45 * max(0.03, an_l[1] - hip_l[1])))
+        if kn_r[1] < hip_r[1] + 0.015:
+            kn_r = (kn_r[0], min(guess.bottom_y - 0.02, hip_r[1] + 0.45 * max(0.03, an_r[1] - hip_r[1])))
+        if an_l[1] < kn_l[1] + 0.015:
+            an_l = (an_l[0], min(guess.bottom_y - 0.005, kn_l[1] + 0.02))
+        if an_r[1] < kn_r[1] + 0.015:
+            an_r = (an_r[0], min(guess.bottom_y - 0.005, kn_r[1] + 0.02))
 
     if full:
         # Altura erguida: aunque en la imagen esté agachado, el avatar se pone de pie.

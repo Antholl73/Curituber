@@ -106,6 +106,39 @@ def flat_background_color(rgb: np.ndarray) -> np.ndarray | None:
     return color if float(np.mean(uniform)) >= _FLAT_BORDER_FRAC else None
 
 
+def recover_flat_bg_attached(
+    rgb: np.ndarray,
+    alpha: np.ndarray,
+    background: np.ndarray | None,
+    *,
+    color_threshold: int = 24,
+) -> np.ndarray:
+    """Recupera partes exteriores de color sólido (p. ej. pies naranjas) borradas por IS-Net.
+
+    Solo en fondos lisos confirmados: rellena píxeles claramente distintos del fondo que tocan
+    directamente al personaje ya segmentado, dejando huecos del color del fondo abiertos.
+    """
+    if background is None:
+        return alpha
+    core = alpha > _SOLID
+    if not np.any(core):
+        return alpha
+    non_bg = np.abs(rgb.astype(np.int16) - background).max(axis=2) >= color_threshold
+    # Puente de 2 px para tolerar antialiasing JPEG entre cuerpo y calzado/accesorios.
+    bridged = cv2.dilate(core.astype(np.uint8), np.ones((5, 5), dtype=np.uint8)) > 0
+    candidate = non_bg | core
+    regions, count = ndimage.label(candidate)
+    if not count:
+        return alpha
+    touching = np.unique(regions[core & (regions > 0)])
+    if len(touching) == 0:
+        touching = np.unique(regions[bridged & candidate & (regions > 0)])
+    keep = np.isin(regions, touching) & non_bg
+    if not np.any(keep):
+        return alpha
+    return np.maximum(alpha, keep.astype(np.float32))
+
+
 def repair_interior(
     rgb: np.ndarray,
     alpha: np.ndarray,

@@ -23,7 +23,11 @@ from curituber.avatar import (
 from curituber.avatar.advice import review_import
 from curituber.avatar.body_grid import sample_body
 from curituber.avatar.landmarks import infer_character_layout
-from curituber.avatar.matting import flat_background_color, repair_interior
+from curituber.avatar.matting import (
+    flat_background_color,
+    recover_flat_bg_attached,
+    repair_interior,
+)
 from curituber.avatar.pose_points import EDITABLE_POINTS, apply_manual, to_manual
 from curituber.core.topology import (
     LEFT_HIP,
@@ -85,6 +89,25 @@ def test_white_belly_inside_torso_is_recovered_by_pose_bones() -> None:
 def test_busy_background_is_not_mistaken_for_a_flat_one() -> None:
     noise = np.random.default_rng(7).integers(0, 255, (64, 64, 3), dtype=np.uint8)
     assert flat_background_color(noise) is None
+
+
+def test_recover_flat_bg_attached_rescues_feet_without_filling_gaps() -> None:
+    """Pies de color sólido borrados por IS-Net se recuperan; huecos blancos siguen abiertos."""
+    rgb = np.full((120, 100, 3), 255, dtype=np.uint8)
+    alpha = np.zeros((120, 100), dtype=np.float32)
+    rgb[20:90, 35:65] = (15, 15, 15)
+    alpha[20:90, 35:65] = 1.0
+    rgb[30:70, 74:84] = (15, 15, 15)
+    alpha[30:70, 74:84] = 1.0
+    rgb[90:108, 30:48] = (230, 110, 15)
+    rgb[90:108, 52:70] = (230, 110, 15)
+
+    bg = flat_background_color(rgb)
+    assert bg is not None
+    out = recover_flat_bg_attached(rgb, alpha, bg)
+    assert float(out[98, 38]) == pytest.approx(1.0)
+    assert float(out[98, 60]) == pytest.approx(1.0)
+    assert float(out[50, 69]) == pytest.approx(0.0)
 
 
 def test_decontaminate_edges_removes_opaque_white_halo_on_flat_background() -> None:
@@ -214,6 +237,61 @@ def test_editor_hand_zoom_mode_edits_and_persists_finger_tips(tmp_path: Path) ->
     guides = hand_guides_in_crop(reloaded, (0.25, 0.0, 0.50, 1.0))
     assert set(guides["left"]["Thumb"]) == {"base", "mid", "tip"}
     assert set(guides["left"]["Index"]) == {"base", "tip"}
+
+
+def test_editor_locked_zoom_sheet_anchoring_and_precision_controls() -> None:
+    """El zoom queda fijo al arrastrar, mantiene aspecto 1:1 y ancla puntos faltantes al personaje."""
+    # Hoja ancha (16:9) con personaje frontal a la izquierda (x ≈ 0.16) y extremidades faltantes.
+    sparse_sheet_pts = {
+        "nariz": (0.16, 0.16),
+        "menton": (0.16, 0.22),
+        "hombro izq": (0.21, 0.28),
+        "hombro der": (0.11, 0.28),
+        "cadera izq": (0.19, 0.52),
+        "cadera der": (0.13, 0.52),
+        # Muñecas y codos faltantes: deben anclarse junto al personaje izquierdo, NO en x=0.72.
+    }
+    model = PointsModel(sparse_sheet_pts, image_aspect=16.0 / 9.0)
+    assert model.position["muneca izq"][0] < 0.35
+    assert model.position["muneca der"][0] < 0.25
+
+    # Entrar a zoom de mano izquierda fija la cámara: arrastrar un dedo NO debe mover viewport().
+    assert model.cycle_mode() == "left_hand"
+    locked_box = model.viewport(16.0 / 9.0)
+    assert locked_box[2] == pytest.approx(locked_box[3], abs=1e-4)  # Sin estiramiento 1:1
+    wx, wy = model.position["muneca izq"]
+    assert locked_box[0] <= wx <= locked_box[0] + locked_box[2]
+    assert locked_box[1] <= wy <= locked_box[1] + locked_box[3]
+
+    # Activar y arrastrar la punta del índice con offset suave (`keep_offset=True`): la cámara no se mueve.
+    ix, iy = model.position["indice izq"]
+    model.update(ix + 0.005, iy + 0.005, left=True, right=False, pick_radius=26.0, scale_xy=(1200.0, 1200.0), keep_offset=True)
+    assert model.position["indice izq"] == pytest.approx((ix, iy), abs=1e-6)  # No salta al hacer clic
+    model.update(ix + 0.025, iy + 0.015, left=True, right=False, pick_radius=26.0, scale_xy=(1200.0, 1200.0), keep_offset=True)
+    model.update(ix + 0.025, iy + 0.015, left=False, right=False, pick_radius=26.0, scale_xy=(1200.0, 1200.0), keep_offset=True)
+    assert model.position["indice izq"] == pytest.approx((ix + 0.02, iy + 0.01), abs=1e-5)
+    assert model.viewport(16.0 / 9.0) == locked_box
+
+    # Zoom manual y paneo funcionan sin mover puntos.
+    before_pan = dict(model.position)
+    model.zoom_at(wx, wy, 0.7)
+    zoomed = model.viewport()
+    assert zoomed[2] < locked_box[2]
+    model.pan(0.02, 0.01)
+    assert model.viewport() != zoomed
+    assert model.position == before_pan
+    model.reset_view()
+    assert model.viewport()[2] == pytest.approx(locked_box[2], abs=1e-4)
+
+    # Render sin deformar tanto en ventana panorámica como en ventana estirada (tiling WM)
+    from curituber.app.points_editor import _render_view
+
+    full_rgb = np.full((540, 960, 3), 128, dtype=np.uint8)
+    canvas, rect = _render_view(
+        full_rgb, model, model.viewport(), (700, 900), hover_name="indice izq"
+    )
+    assert canvas.shape == (900, 700, 3)
+    assert rect[2] > 0 and rect[3] > 0
 
 
 # --- Avisos --------------------------------------------------------------------------------
