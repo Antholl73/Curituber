@@ -77,7 +77,7 @@ class SkinnedAvatarRenderer:
 
     def __init__(self, ctx: moderngl.Context, asset: SkinnedAvatarAsset) -> None:
         self._ctx = ctx
-        self._asset = asset
+        self._asset: SkinnedAvatarAsset | None = asset
         self._prog = ctx.program(vertex_shader=SKIN_VERT_SHADER, fragment_shader=SKIN_FRAG_SHADER)
 
         self._vbo_pos = ctx.buffer(np.ascontiguousarray(asset.positions, dtype=np.float32).tobytes())
@@ -126,6 +126,8 @@ class SkinnedAvatarRenderer:
             self._prog[name].value = value
 
     def _upload_face_rig_static(self) -> None:
+        if self._asset is None:
+            return
         fr = self._asset.face_rig
         zero4 = (0.0, 0.0, 0.0, 0.0)
         self._set_uniform("u_mouth", fr.mouth_box if (fr.has_mouth and fr.mouth_box) else zero4)
@@ -133,6 +135,8 @@ class SkinnedAvatarRenderer:
         self._set_uniform("u_cavity_rgb", fr.cavity_rgb)
 
     def _upload_face_pose(self, pose: AvatarPose) -> None:
+        if self._asset is None:
+            return
         fr = self._asset.face_rig
         self._set_uniform("u_mouth_open", float(np.clip(pose.mouth_open, 0.0, 1.0)) if fr.has_mouth else 0.0)
         self._set_uniform("u_smile", float(np.clip(pose.smile, 0.0, 1.0)) if fr.has_mouth else 0.0)
@@ -162,6 +166,8 @@ class SkinnedAvatarRenderer:
         view = look_at_mat4(self._cam_eye, self._cam_target, self._cam_up)
         proj = perspective_mat4(42.0, aspect, 0.1, 30.0)
 
+        if self._asset is None:
+            return
         compute_skin_matrices(
             self._asset,
             pose,
@@ -182,8 +188,11 @@ class SkinnedAvatarRenderer:
         self._vao.render(moderngl.TRIANGLES)
 
     def release(self) -> None:
+        if self._asset is None:
+            return
         if self._texture is not None:
             self._texture.release()
+            self._texture = None
         self._vao.release()
         self._ibo.release()
         self._vbo_pos.release()
@@ -193,3 +202,4 @@ class SkinnedAvatarRenderer:
         self._vbo_jnt.release()
         self._vbo_wgt.release()
         self._prog.release()
+        self._asset = None

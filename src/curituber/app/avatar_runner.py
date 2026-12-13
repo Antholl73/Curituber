@@ -11,6 +11,12 @@ import moderngl
 import numpy as np
 import psutil
 
+from curituber.app.avatar_switcher import (
+    AvatarRoster,
+    AvatarSlot,
+    consume_live_switch,
+    swap_avatar_renderer,
+)
 from curituber.assets.mannequin import ensure_default_mannequin
 from curituber.avatar import build_or_load_avatar
 from curituber.capture.audio import MicConfig, MicLipSync
@@ -24,11 +30,9 @@ from curituber.output.virtual_cam import (
     VirtualCamSink,
 )
 from curituber.render.avatar_scene import SkinnedAvatarRenderer
-from curituber.render.glb_loader import load_glb_avatar
 from curituber.render.overlay import draw_tracking_overlay
 from curituber.render.video_quad import TexturedQuadRenderer
 from curituber.render.window import GlfwWindow
-from curituber.retarget.skeleton import DEFAULT_REST_DIRS, extract_finger_rest_dirs
 from curituber.retarget.solver import HumanoidRetargeter
 from curituber.tracking.pipeline import BodyFaceTracker
 
@@ -40,6 +44,82 @@ _BG_COLORS: dict[str, tuple[float, float, float, float]] = {
 }
 _BG_ORDER = ("transparent", "green", "dark")
 _CAM_MODES = ("auto", "stream", "upper", "full")
+_SLOT_KEYS: tuple[tuple[int, int], ...] = (
+    (glfw.KEY_0, 0),
+    (glfw.KEY_1, 1),
+    (glfw.KEY_2, 2),
+    (glfw.KEY_3, 3),
+    (glfw.KEY_4, 4),
+    (glfw.KEY_5, 5),
+    (glfw.KEY_6, 6),
+    (glfw.KEY_7, 7),
+    (glfw.KEY_8, 8),
+    (glfw.KEY_9, 9),
+)
+_CMD_POLL_INTERVAL_S = 0.10
+
+
+def _print_avatar_roster(roster: AvatarRoster) -> None:
+    visible = [slot for slot in roster.slots if slot.slot <= 9]
+    summary = " | ".join(f"[{slot.slot}] {slot.label}" for slot in visible)
+    extra = len(roster.slots) - len(visible)
+    suffix = f" (+{extra} más con N/P)" if extra > 0 else ""
+    print(f"[Avatar] Slots en vivo: {summary}{suffix}")
+
+
+def _handle_window_swap_key(window: GlfwWindow, roster: AvatarRoster) -> AvatarSlot | None:
+    if window.key_just_pressed(glfw.KEY_N) or window.key_just_pressed(glfw.KEY_RIGHT_BRACKET):
+        return roster.step(1)
+    if window.key_just_pressed(glfw.KEY_P) or window.key_just_pressed(glfw.KEY_LEFT_BRACKET):
+        return roster.step(-1)
+    for key_code, slot_num in _SLOT_KEYS:
+        if window.key_just_pressed(key_code):
+            roster.refresh()
+            return roster.select_cached_slot(slot_num)
+    return None
+
+
+def _apply_avatar_swap(
+    target: AvatarSlot,
+    roster: AvatarRoster,
+    render_ctx: moderngl.Context | None,
+    retargeter: HumanoidRetargeter,
+    current_renderer: SkinnedAvatarRenderer | None,
+    proc: psutil.Process,
+) -> SkinnedAvatarRenderer | None:
+    if target.path == roster.current_path and current_renderer is not None:
+        return current_renderer
+    t0 = time.perf_counter()
+    prev_path = roster.current_path
+    try:
+        next_renderer, verts = swap_avatar_renderer(
+            render_ctx,
+            target.path,
+            retargeter,
+            current_renderer,
+        )
+    except Exception as exc:
+        print(f"[Avatar] Error al cambiar a {target.path.name}: {exc}")
+        fallback_path = prev_path if prev_path.is_file() else ensure_default_mannequin()
+        roster.current_path = fallback_path.resolve()
+        try:
+            fallback_renderer, _ = swap_avatar_renderer(
+                render_ctx,
+                roster.current_path,
+                retargeter,
+                None,
+            )
+            return fallback_renderer
+        except Exception:
+            return None
+    roster.current_path = target.path.resolve()
+    elapsed_ms = (time.perf_counter() - t0) * 1000.0
+    rss_mb = proc.memory_info().rss / (1024.0 * 1024.0)
+    print(
+        f"[Avatar] Activo [{target.slot}] {target.label} "
+        f"({verts} verts, {elapsed_ms:.0f} ms, RSS={rss_mb:.1f} MB)"
+    )
+    return next_renderer
 
 
 def _create_headless_context() -> moderngl.Context:
@@ -121,9 +201,8 @@ def run_avatar_loop(
         resolved_glb = glb_path
     else:
         resolved_glb = ensure_default_mannequin()
-    asset = load_glb_avatar(resolved_glb)
-    finger_dirs = extract_finger_rest_dirs(asset.canonical_names, asset.rest_translations)
-    retargeter = HumanoidRetargeter(rest_dirs={**DEFAULT_REST_DIRS, **finger_dirs})
+    roster = AvatarRoster(resolved_glb)
+    retargeter = HumanoidRetargeter()
 
     cam_cfg = CameraConfig(
         device=device,
@@ -182,12 +261,18 @@ def run_avatar_loop(
                     decorated=not borderless,
                 )
                 render_ctx = window.ctx
-                avatar_renderer = SkinnedAvatarRenderer(render_ctx, asset)
                 pip_quad = TexturedQuadRenderer(render_ctx, cam.actual_width, cam.actual_height)
             elif virtual_cam:
                 egl_ctx = _create_headless_context()
                 render_ctx = egl_ctx
-                avatar_renderer = SkinnedAvatarRenderer(render_ctx, asset)
+
+            avatar_renderer, _ = swap_avatar_renderer(
+                render_ctx,
+                resolved_glb,
+                retargeter,
+                None,
+            )
+            consume_live_switch()
 
             if virtual_cam:
                 if render_ctx is None:
@@ -212,11 +297,16 @@ def run_avatar_loop(
                 vcam_hint = " | [O] Fondo VCam" if vcam_sink is not None else ""
                 print(
                     "[Curituber] Controles: [C] Calibrar | [V] Cámara PIP | "
-                    f"[B] Fondo (transparent/green/dark) | [F] Encuadre (auto/stream/upper/full){vcam_hint} | [Q/ESC] Salir"
+                    f"[B] Fondo (transparent/green/dark) | [F] Encuadre (auto/stream/upper/full){vcam_hint} | "
+                    "[1-9/0/N/P] Cambiar avatar | [Q/ESC] Salir"
                 )
+                _print_avatar_roster(roster)
+            elif virtual_cam:
+                _print_avatar_roster(roster)
 
             baseline_rss_mb = proc.memory_info().rss / (1024.0 * 1024.0)
             peak_rss_mb = baseline_rss_mb
+            t_last_cmd_poll = time.perf_counter()
 
             try:
                 while True:
@@ -243,6 +333,7 @@ def run_avatar_loop(
                     pose = retargeter.solve(tracking, calibration=calibration)
                     t1 = time.perf_counter()
 
+                    swap_target: AvatarSlot | None = None
                     if window is not None:
                         if window.calibrate_pressed():
                             tracker.calibrate_neutral()
@@ -263,6 +354,26 @@ def run_avatar_loop(
                             cur_vcam_bg = VCAM_BG_ORDER[
                                 (VCAM_BG_ORDER.index(cur_vcam_bg) + 1) % len(VCAM_BG_ORDER)
                             ]
+                        swap_target = _handle_window_swap_key(window, roster)
+
+                    now_cmd = time.perf_counter()
+                    if swap_target is None and (now_cmd - t_last_cmd_poll) >= _CMD_POLL_INTERVAL_S:
+                        t_last_cmd_poll = now_cmd
+                        ext_target = consume_live_switch()
+                        if ext_target is not None:
+                            swap_target = roster.resolve_target(ext_target)
+                            if swap_target is None:
+                                print(f"[Avatar] Objetivo de cambio no encontrado: '{ext_target}'")
+
+                    if swap_target is not None:
+                        avatar_renderer = _apply_avatar_swap(
+                            swap_target,
+                            roster,
+                            render_ctx,
+                            retargeter,
+                            avatar_renderer,
+                            proc,
+                        )
 
                     dt = max(1e-6, t1 - t_prev_frame)
                     t_prev_frame = t1

@@ -10,7 +10,11 @@ from curituber.avatar import build_or_load_avatar, propose_points, store_points
 
 
 def _add_capture_args(parser: argparse.ArgumentParser) -> None:
-    parser.add_argument("--device", default="0", help="Índice o ruta de cámara (ej. 0 o /dev/video0).")
+    parser.add_argument(
+        "--device",
+        default="auto",
+        help="Índice o ruta de cámara (por defecto auto; ej. 0, 1 o /dev/video1).",
+    )
     parser.add_argument("--width", type=int, default=640, help="Ancho de captura.")
     parser.add_argument("--height", type=int, default=480, help="Alto de captura.")
     parser.add_argument("--fps", type=int, default=30, help="FPS solicitados a la cámara.")
@@ -173,6 +177,15 @@ def _build_parser() -> argparse.ArgumentParser:
         default="auto",
         help="Sistema operativo a mostrar (por defecto detecta el actual).",
     )
+
+    sw = sub.add_parser(
+        "switch",
+        help="Cambia el avatar de una sesión en vivo sin reiniciar la cámara (p. ej. 1, 0, next, nombre).",
+    )
+    sw.add_argument(
+        "target",
+        help="Slot [1-9], 0/mannequin, next/prev, nombre parcial en caché o ruta a .glb.",
+    )
     return parser
 
 
@@ -288,6 +301,13 @@ def main(argv: list[str] | None = None) -> int:
             print("\nSnippets / comandos útiles:")
             for label, payload in guide.copy_actions:
                 print(f"\n# {label}\n{payload}")
+        return 0
+
+    if args.command == "switch":
+        from curituber.app.avatar_switcher import request_live_switch
+
+        cmd_path = request_live_switch(args.target)
+        print(f"[Switch] Orden enviada ({args.target}) -> {cmd_path}")
         return 0
 
     if args.command == "avatar":

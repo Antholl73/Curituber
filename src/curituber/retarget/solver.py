@@ -119,6 +119,10 @@ class HumanoidRetargeter:
         self._arm_mem["right"].reset()
         self._smoother.reset()
 
+    def set_rest_dirs(self, rest_dirs: dict[str, np.ndarray] | None) -> None:
+        """Actualiza direcciones de reposo (p. ej. dedos) al cambiar de avatar en vivo."""
+        self._rest_dirs = rest_dirs or DEFAULT_REST_DIRS
+
     def _dir_if_visible(
         self,
         world_gl: np.ndarray,
