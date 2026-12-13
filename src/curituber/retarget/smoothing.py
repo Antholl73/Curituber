@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import math
+
 import numpy as np
 
 from curituber.core.math3d import quat_identity, quat_normalize, quat_slerp
@@ -164,7 +165,8 @@ class PoseTransitionSmoother:
         dt_eff = min(dt, cfg.max_dt_s)
         self._last_ts = float(timestamp_s)
 
-        # 1. Rotaciones por hueso: SLERP ágil en movimientos continuos, rampa suave en saltos bruscos.
+        # 1. Rotaciones por hueso: SLERP ágil en movimientos continuos, rampa suave en saltos
+        # bruscos.
         out_rotations: dict[str, np.ndarray] = {}
         for name, tgt_raw in pose.local_rotations.items():
             prev_q = self._rotations.get(name)
@@ -209,7 +211,9 @@ class PoseTransitionSmoother:
         s.gaze_x = _lerp_scalar(s.gaze_x, pose.gaze_xy[0], a_fast)
         s.gaze_y = _lerp_scalar(s.gaze_y, pose.gaze_xy[1], a_fast)
         s.left_hand_openness = _lerp_scalar(s.left_hand_openness, pose.left_hand_openness, a_slow)
-        s.right_hand_openness = _lerp_scalar(s.right_hand_openness, pose.right_hand_openness, a_slow)
+        s.right_hand_openness = _lerp_scalar(
+            s.right_hand_openness, pose.right_hand_openness, a_slow
+        )
         s.lower_body_blend = _lerp_scalar(s.lower_body_blend, pose.lower_body_blend, a_slow)
 
         return AvatarPose(

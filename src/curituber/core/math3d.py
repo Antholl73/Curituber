@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+
 import numpy as np
 
 
@@ -13,6 +14,12 @@ def normalize(v: np.ndarray, eps: float = 1e-6) -> np.ndarray:
     if norm < eps:
         return np.zeros_like(arr)
     return arr / norm
+
+
+def smoothstep(x: np.ndarray, low: float, high: float) -> np.ndarray:
+    """Rampa suave 0 -> 1 entre `low` y `high` (derivada nula en ambos extremos)."""
+    t = np.clip((x - low) / max(1e-6, high - low), 0.0, 1.0)
+    return t * t * (3.0 - 2.0 * t)
 
 
 def quat_identity() -> np.ndarray:

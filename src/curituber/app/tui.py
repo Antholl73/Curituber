@@ -51,7 +51,7 @@ def _enable_windows_ansi() -> bool:
         if not kernel32.GetConsoleMode(handle, ctypes.byref(mode)):
             return False
         return bool(kernel32.SetConsoleMode(handle, mode.value | 0x0004))
-    except Exception:
+    except (AttributeError, OSError):  # Consola sin API Win32 (p. ej. redirigida)
         return False
 
 
@@ -91,7 +91,11 @@ def truncate_ansi(text: str, max_width: int) -> str:
     used = 0
     limit = max(1, max_width - 1)
     for ch in plain:
-        cw = 0 if unicodedata.combining(ch) else (2 if unicodedata.east_asian_width(ch) in ("W", "F") else 1)
+        cw = (
+            0
+            if unicodedata.combining(ch)
+            else (2 if unicodedata.east_asian_width(ch) in ("W", "F") else 1)
+        )
         if used + cw > limit:
             break
         out.append(ch)
@@ -180,21 +184,27 @@ def read_key_tty() -> str:
                     if os.read(fd, 1) in (b"~", b"A", b"B", b"C", b"D"):
                         break
             return "ESC"
-        try:
-            return ch.decode("utf-8", errors="ignore")
-        except Exception:
-            return ""
+        return ch.decode("utf-8", errors="ignore")  # `ignore` nunca lanza: bytes sueltos -> ""
     finally:
         termios.tcsetattr(fd, termios.TCSADRAIN, old)
 
 
 def _clipboard_commands() -> tuple[tuple[str, list[str]], ...]:
+    """Herramientas de portapapeles a probar, en orden, según el sistema operativo."""
     if sys.platform == "darwin":
         return (("pbcopy", ["pbcopy"]),)
     if sys.platform == "win32":
         return (
             ("clip", ["clip"]),
-            ("powershell", ["powershell", "-NoProfile", "-Command", "Set-Clipboard -Value ([Console]::In.ReadToEnd())"]),
+            (
+                "powershell",
+                [
+                    "powershell",
+                    "-NoProfile",
+                    "-Command",
+                    "Set-Clipboard -Value ([Console]::In.ReadToEnd())",
+                ],
+            ),
         )
     return (
         ("wl-copy", ["wl-copy"]),
@@ -204,7 +214,7 @@ def _clipboard_commands() -> tuple[tuple[str, list[str]], ...]:
 
 
 def copy_to_clipboard(text: str) -> tuple[bool, str]:
-    """Copia texto al portapapeles en Linux (Wayland/X11), macOS (pbcopy), Windows (clip) u OSC 52."""
+    """Copia al portapapeles con wl-copy/xclip/xsel, pbcopy o clip; si no hay, usa OSC 52."""
     data = text.encode("utf-8")
     for binary, args in _clipboard_commands():
         if shutil.which(binary) is None:
@@ -221,7 +231,7 @@ def copy_to_clipboard(text: str) -> tuple[bool, str]:
             )
             if res.returncode == 0:
                 return True, binary
-        except Exception:
+        except (OSError, subprocess.SubprocessError):  # Herramienta rota o colgada: probar otra
             continue
 
     if sys.stdout.isatty():
@@ -258,6 +268,7 @@ class TerminalUI:
         self.use_color = is_tty and ansi_ok and not os.environ.get("NO_COLOR")
 
     def style(self, text: str, code: str) -> str:
+        """Aplica un color ANSI si la terminal lo admite (texto plano si no)."""
         return f"{code}{text}{_RST}" if self.use_color else text
 
     def ok(self, text: str) -> str:
@@ -276,12 +287,14 @@ class TerminalUI:
         return self.style(text, _BOLD)
 
     def box_width(self) -> int:
+        """Ancho de los recuadros: se adapta a la terminal (60-94 columnas)."""
         if not self.interactive:
             return 76
         cols = shutil.get_terminal_size((84, 24)).columns
         return max(60, min(94, cols - 2))
 
     def clear(self) -> None:
+        """Limpia la pantalla (solo en una terminal interactiva real)."""
         if self.interactive and self._key_fn is None:
             sys.stdout.write("\x1b[2J\x1b[H")
             sys.stdout.flush()
@@ -326,6 +339,7 @@ class TerminalUI:
         return out
 
     def emit_lines(self, lines: list[str]) -> None:
+        """Escribe las líneas de una vez (o una a una por `output_fn` en pruebas)."""
         if self.interactive and self._key_fn is None:
             sys.stdout.write("\n".join(lines) + "\n")
             sys.stdout.flush()
@@ -334,6 +348,7 @@ class TerminalUI:
                 self._out(line)
 
     def ask_text(self, prompt: str) -> str:
+        """Pide un texto; Ctrl+C o fin de entrada cuentan como respuesta vacía."""
         try:
             return self._input(prompt).strip()
         except (EOFError, KeyboardInterrupt):
@@ -341,6 +356,7 @@ class TerminalUI:
             return ""
 
     def confirm(self, prompt: str, *, default: bool = False) -> bool:
+        """Pregunta sí/no; Enter sin texto devuelve `default`."""
         hint = "[S/n]" if default else "[s/N]"
         ans = self.ask_text(f"  {prompt} {hint}: ").lower()
         if not ans:
@@ -348,6 +364,7 @@ class TerminalUI:
         return ans in ("s", "si", "sí", "y", "yes")
 
     def pause(self, message: str = "Pulsa Enter para continuar...") -> None:
+        """Espera una tecla antes de seguir (no hace nada en modo texto)."""
         if not self.interactive:
             return
         self.emit_lines(["", f"  {self.dim(message)}"])
@@ -369,7 +386,8 @@ class TerminalUI:
     ) -> tuple[str | None, str]:
         """Muestra una lista navegable con flechas (o prompt de texto en modo no interactivo).
 
-        Devuelve `(valor_elegido, accion)` donde `accion` es `'ENTER'`, `'LEFT'`, `'RIGHT'` o `'ESC'`.
+        Devuelve `(valor_elegido, accion)`; `accion` es `'ENTER'`, `'LEFT'`, `'RIGHT'` o `'ESC'`
+        (o `'RAW'` si en modo texto se escribió algo que no es ninguna opción).
         """
         selectable_idxs = [i for i, it in enumerate(items) if it.selectable]
         if not selectable_idxs:
@@ -408,7 +426,9 @@ class TerminalUI:
                 frame: list[str] = []
                 for box in header_boxes or []:
                     frame.extend(box)
-                rows = [self._format_interactive_item(it, i == idx, inner) for i, it in enumerate(items)]
+                rows = [
+                    self._format_interactive_item(it, i == idx, inner) for i, it in enumerate(items)
+                ]
                 frame.extend(self.render_box(title, rows, width=w, footer=footer))
                 if preview_fn is not None:
                     frame.extend(preview_fn(items[idx], w))
@@ -442,13 +462,15 @@ class TerminalUI:
                 sys.stdout.flush()
 
     def _format_plain_item(self, item: MenuItem) -> str:
+        """Opción en modo texto: `[tecla] etiqueta  (pista)`."""
         if not item.selectable:
-            return f"---" if item.label == "---" else f"  {self.bold(item.label)}"
+            return "---" if item.label == "---" else f"  {self.bold(item.label)}"
         prefix = f"[{item.key}] " if item.key is not None else " -  "
         hint = f"  ({item.hint})" if item.hint else ""
         return f"{prefix}{item.label}{hint}"
 
     def _format_interactive_item(self, item: MenuItem, selected: bool, inner: int) -> str:
+        """Opción en modo flechas; la seleccionada va resaltada con `▸`."""
         if not item.selectable:
             if item.label == "---":
                 return "---"

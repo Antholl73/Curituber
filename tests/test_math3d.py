@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+
 import numpy as np
 
 from curituber.core.math3d import (
@@ -12,7 +13,6 @@ from curituber.core.math3d import (
     quat_from_axis_angle,
     quat_from_two_vectors,
     quat_identity,
-    quat_mul,
     quat_rotate_vec,
     quat_slerp,
 )
@@ -34,7 +34,9 @@ def test_quat_slerp_takes_shortest_path() -> None:
     q1 = quat_from_axis_angle(np.array([0.0, 1.0, 0.0], dtype=np.float32), math.radians(90.0))
     q_mid = quat_slerp(q0, -q1, 0.5)  # Signo invertido equivalente
     rotated = quat_rotate_vec(q_mid, np.array([1.0, 0.0, 0.0], dtype=np.float32))
-    expected = np.array([math.cos(math.radians(45.0)), 0.0, -math.sin(math.radians(45.0))], dtype=np.float32)
+    expected = np.array(
+        [math.cos(math.radians(45.0)), 0.0, -math.sin(math.radians(45.0))], dtype=np.float32
+    )
     assert np.allclose(rotated, expected, atol=1e-5)
 
 

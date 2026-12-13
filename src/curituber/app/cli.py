@@ -10,6 +10,7 @@ from curituber.avatar import build_or_load_avatar, propose_points, store_points
 
 
 def _add_capture_args(parser: argparse.ArgumentParser) -> None:
+    """Opciones comunes de cámara, tracking y micrófono (`track` y `avatar`)."""
     parser.add_argument(
         "--device",
         default="auto",
@@ -40,7 +41,9 @@ def _add_capture_args(parser: argparse.ArgumentParser) -> None:
         default=1.0,
         help="Sensibilidad del micrófono para lip-sync (por defecto 1.0).",
     )
-    parser.add_argument("--no-mirror", action="store_true", help="No invertir horizontalmente la cámara.")
+    parser.add_argument(
+        "--no-mirror", action="store_true", help="No invertir horizontalmente la cámara."
+    )
     parser.add_argument(
         "--headless",
         action="store_true",
@@ -55,6 +58,7 @@ def _add_capture_args(parser: argparse.ArgumentParser) -> None:
 
 
 def _build_parser() -> argparse.ArgumentParser:
+    """Define todos los subcomandos de `curituber` y sus opciones."""
     parser = argparse.ArgumentParser(
         prog="curituber",
         description="Curituber: character swap 3D ligero en tiempo real.",
@@ -103,7 +107,9 @@ def _build_parser() -> argparse.ArgumentParser:
     tr = sub.add_parser("track", help="Hito 1: captura + tracker 3D + vista de diagnóstico.")
     _add_capture_args(tr)
 
-    av = sub.add_parser("avatar", help="Hito 2/3: renderiza avatar 3D (.glb o imagen) animado en vivo.")
+    av = sub.add_parser(
+        "avatar", help="Hito 2/3: renderiza avatar 3D (.glb o imagen) animado en vivo."
+    )
     _add_capture_args(av)
     av.add_argument("--glb", type=Path, default=None, help="Ruta a modelo .glb (opcional).")
     av.add_argument(
@@ -127,7 +133,10 @@ def _build_parser() -> argparse.ArgumentParser:
         "--framing",
         choices=["auto", "stream", "upper", "full"],
         default="auto",
-        help="Encuadre de cámara: auto, stream (abdomen para arriba), upper (muslos) o full (cuerpo entero).",
+        help=(
+            "Encuadre de cámara: auto, stream (abdomen para arriba), upper (muslos) o full "
+            "(cuerpo entero)."
+        ),
     )
     av.add_argument("--show-cam", action="store_true", help="Mostrar cámara PIP en la esquina.")
     av.add_argument("--win-width", type=int, default=960, help="Ancho de ventana 3D.")
@@ -180,7 +189,10 @@ def _build_parser() -> argparse.ArgumentParser:
 
     sw = sub.add_parser(
         "switch",
-        help="Cambia el avatar de una sesión en vivo sin reiniciar la cámara (p. ej. 1, 0, next, nombre).",
+        help=(
+            "Cambia el avatar de una sesión en vivo sin reiniciar la cámara (p. ej. 1, 0, next, "
+            "nombre)."
+        ),
     )
     sw.add_argument(
         "target",
@@ -190,6 +202,7 @@ def _build_parser() -> argparse.ArgumentParser:
 
 
 def _parse_size(raw: str) -> tuple[int, int]:
+    """`'960x720'` -> `(960, 720)` (mínimo 64 px por lado)."""
     parts = raw.lower().split("x", 1)
     if len(parts) != 2 or not parts[0].isdigit() or not parts[1].isdigit():
         raise ValueError(f"Resolución inválida '{raw}': usa formato ANCHOxALTO (ej. 960x720).")
@@ -209,6 +222,7 @@ def _edit_points(image: Path) -> bool:
 
 
 def _parse_devices(args: argparse.Namespace) -> tuple[int | str, int | str | None]:
+    """Cámara y micrófono como índice entero si son números; si no, ruta o nombre."""
     device: int | str = int(args.device) if args.device.isdigit() else args.device
     mic_dev: int | str | None = (
         int(args.mic_device)
@@ -219,6 +233,7 @@ def _parse_devices(args: argparse.Namespace) -> tuple[int | str, int | str | Non
 
 
 def main(argv: list[str] | None = None) -> int:
+    """Punto de entrada de `curituber`; sin subcomando abre el menú interactivo."""
     parser = _build_parser()
     args = parser.parse_args(argv)
 
@@ -250,11 +265,16 @@ def main(argv: list[str] | None = None) -> int:
             max_tex_dim=args.tex_size,
         )
         mode = "FULL_BODY" if res.is_full_body else "UPPER_BODY"
-        src_tag = "CACHE" if res.cached else f"BUILT vertices={res.vertex_count} tris={res.triangle_count}"
+        src_tag = (
+            "CACHE"
+            if res.cached
+            else f"BUILT vertices={res.vertex_count} tris={res.triangle_count}"
+        )
         face_tag = f"boca={'si' if res.has_mouth else 'no'}"
         print(
             f"[Hito 3] {res.glb_path} | {src_tag} | tipo={mode} | "
-            f"pose={res.pose_detected} | vistas={res.view_count} | {face_tag} | tiempo={res.elapsed_s:.2f}s"
+            f"pose={res.pose_detected} | vistas={res.view_count} | {face_tag} | "
+            f"tiempo={res.elapsed_s:.2f}s"
         )
         for note in res.notes:
             print(f"[Hito 3] Aviso: {note}")
@@ -294,7 +314,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"[{guide.title}]")
         for line in guide.status_lines:
             print(f"  {line}")
-        print("")
+        print()
         for line in guide.obs_lines:
             print(f"  {line}")
         if guide.copy_actions:

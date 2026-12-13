@@ -5,6 +5,8 @@ from __future__ import annotations
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import time
+from typing import Self
+
 import mediapipe as mp
 from mediapipe.tasks import python as mp_python
 from mediapipe.tasks.python import vision as mp_vision
@@ -138,7 +140,10 @@ class BodyFaceTracker:
         ts_s: float,
     ) -> tuple[bool, np.ndarray, np.ndarray]:
         if not (pose_res.pose_world_landmarks and pose_res.pose_landmarks):
-            if self._has_pose_valid and (ts_s - self._last_pose_valid_ts) <= self.POSE_HOLD_WINDOW_S:
+            if (
+                self._has_pose_valid
+                and (ts_s - self._last_pose_valid_ts) <= self.POSE_HOLD_WINDOW_S
+            ):
                 return True, self._smooth_world, self._smooth_image
             self._has_pose_valid = False
             self._last_pose_valid_ts = -1e9
@@ -299,7 +304,7 @@ class BodyFaceTracker:
         if self._face_tracker is not None:
             self._face_tracker.close()
 
-    def __enter__(self) -> BodyFaceTracker:
+    def __enter__(self) -> Self:
         return self
 
     def __exit__(self, *_: object) -> None:

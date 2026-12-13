@@ -15,9 +15,12 @@ import tempfile
 import time
 
 from curituber.assets.mannequin import get_cache_dir
-from curituber.avatar.glb_writer import read_glb_info
+from curituber.avatar.glb_writer import (
+    finger_counts_from_info,
+    has_mouth_from_info,
+    read_glb_info,
+)
 from curituber.avatar.pose_points import ManualPoints, load_points, points_path, save_points
-
 
 PIPELINE_VERSION = "oneshot-v19"
 
@@ -49,8 +52,8 @@ def compute_avatar_cache_path(
 ) -> Path:
     """Calcula ruta determinista en caché según el contenido binario de la imagen."""
     h = hashlib.sha256()
-    h.update(PIPELINE_VERSION.encode("utf-8"))
-    h.update(f":{grid_height}:{max_tex_dim}:{int(force_matting)}:".encode("utf-8"))
+    h.update(PIPELINE_VERSION.encode())
+    h.update(f":{grid_height}:{max_tex_dim}:{int(force_matting)}:".encode())
     with image_path.open("rb") as f:
         while chunk := f.read(1024 * 256):
             h.update(chunk)
@@ -63,18 +66,9 @@ def compute_avatar_cache_path(
     return root / f"{stem or 'avatar'}_{digest}.glb"
 
 
-def _parse_has_mouth(info: dict) -> bool:
-    raw = info.get("face_features")
-    if not isinstance(raw, dict):
-        return True
-    return bool((raw.get("mouth") or {}).get("present", True))
-
-
 def _describe(glb_path: Path, started: float, *, cached: bool) -> AvatarBuildResult:
     """Lee del propio .glb cómo quedó el avatar, sea recién hecho o de caché."""
     info = read_glb_info(glb_path)
-    raw_f = info.get("fingers")
-    fingers = (int(raw_f[0]), int(raw_f[1])) if isinstance(raw_f, list) and len(raw_f) == 2 else (0, 0)
     return AvatarBuildResult(
         glb_path=glb_path,
         cached=cached,
@@ -84,8 +78,8 @@ def _describe(glb_path: Path, started: float, *, cached: bool) -> AvatarBuildRes
         is_full_body=bool(info.get("full_body", False)),
         pose_detected=bool(info.get("pose", False)),
         view_count=int(info.get("views", 1)),
-        finger_counts=fingers,
-        has_mouth=_parse_has_mouth(info),
+        finger_counts=finger_counts_from_info(info),
+        has_mouth=has_mouth_from_info(info),
         notes=tuple(info.get("notes", ())),
     )
 

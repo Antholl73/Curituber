@@ -119,9 +119,7 @@ def synthesize_back_rgba(
 
     # Textura sutil de mechones/sombreado vertical en la parte trasera de la cabeza
     strand_wave = (
-        0.92
-        + 0.05 * np.sin(xn * (w * 0.35))
-        + 0.03 * np.cos(yn * (h * 0.08) + xn * (w * 0.14))
+        0.92 + 0.05 * np.sin(xn * (w * 0.35)) + 0.03 * np.cos(yn * (h * 0.08) + xn * (w * 0.14))
     )
     drop = np.clip((yn - layout.head_top_y) / head_h, 0.0, 1.0)
     depth_shade = np.clip(0.95 - 0.12 * drop, 0.80, 1.0)
@@ -135,10 +133,7 @@ def synthesize_back_rgba(
     nape_y1 = min(layout.bottom_y, layout.neck_y + 0.025)
     nape_rx = max(0.025, face_rx * 0.55)
     nape_mask = (
-        fg
-        & (yn >= nape_y0)
-        & (yn <= nape_y1)
-        & (np.abs(xn - layout.center_x) <= nape_rx)
+        fg & (yn >= nape_y0) & (yn <= nape_y1) & (np.abs(xn - layout.center_x) <= nape_rx)
     ).astype(np.float32)
     if np.any(nape_mask > 0.1):
         nape_w = cv2.GaussianBlur(nape_mask, (0, 0), sigmaX=max(2.0, w * 0.008)) * 0.82
@@ -150,10 +145,7 @@ def synthesize_back_rgba(
     chest_y0 = layout.neck_y + 0.01
     chest_y1 = layout.neck_y + 0.45 * max(0.06, layout.hip_y - layout.neck_y)
     emblem_mask = (
-        fg
-        & (yn >= chest_y0)
-        & (yn <= chest_y1)
-        & (np.abs(xn - layout.center_x) <= sh_span * 0.36)
+        fg & (yn >= chest_y0) & (yn <= chest_y1) & (np.abs(xn - layout.center_x) <= sh_span * 0.36)
     ).astype(np.uint8)
     if np.any(emblem_mask):
         # Tomar el color dominante de las bandas laterales de la camisa para mantener espalda limpia

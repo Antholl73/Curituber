@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import contextlib
 import os
 from pathlib import Path
 import sys
 import time
+
 import glfw
 import moderngl
 import numpy as np
@@ -36,7 +38,6 @@ from curituber.render.window import GlfwWindow
 from curituber.retarget.solver import HumanoidRetargeter
 from curituber.tracking.pipeline import BodyFaceTracker
 
-
 _BG_COLORS: dict[str, tuple[float, float, float, float]] = {
     "transparent": (0.0, 0.0, 0.0, 0.0),
     "green": (0.0, 0.85, 0.15, 1.0),
@@ -44,22 +45,19 @@ _BG_COLORS: dict[str, tuple[float, float, float, float]] = {
 }
 _BG_ORDER = ("transparent", "green", "dark")
 _CAM_MODES = ("auto", "stream", "upper", "full")
-_SLOT_KEYS: tuple[tuple[int, int], ...] = (
-    (glfw.KEY_0, 0),
-    (glfw.KEY_1, 1),
-    (glfw.KEY_2, 2),
-    (glfw.KEY_3, 3),
-    (glfw.KEY_4, 4),
-    (glfw.KEY_5, 5),
-    (glfw.KEY_6, 6),
-    (glfw.KEY_7, 7),
-    (glfw.KEY_8, 8),
-    (glfw.KEY_9, 9),
-)
+# Teclas 0-9 de la ventana -> slot del avatar (GLFW numera KEY_0..KEY_9 de forma consecutiva).
+_SLOT_KEYS: tuple[tuple[int, int], ...] = tuple((glfw.KEY_0 + n, n) for n in range(10))
+# Cada cuánto se mira si `curituber switch` dejó una orden (un `stat` cada 100 ms, no por frame).
 _CMD_POLL_INTERVAL_S = 0.10
 
 
+def _next_option(options: tuple[str, ...], current: str) -> str:
+    """Siguiente valor de una lista cíclica (fondo, encuadre...)."""
+    return options[(options.index(current) + 1) % len(options)]
+
+
 def _print_avatar_roster(roster: AvatarRoster) -> None:
+    """Muestra en consola los avatares accesibles con las teclas 0-9 durante la sesión."""
     visible = [slot for slot in roster.slots if slot.slot <= 9]
     summary = " | ".join(f"[{slot.slot}] {slot.label}" for slot in visible)
     extra = len(roster.slots) - len(visible)
@@ -68,6 +66,7 @@ def _print_avatar_roster(roster: AvatarRoster) -> None:
 
 
 def _handle_window_swap_key(window: GlfwWindow, roster: AvatarRoster) -> AvatarSlot | None:
+    """Avatar pedido con N/P (siguiente/anterior) o con una tecla 0-9; None si no se pulsó nada."""
     if window.key_just_pressed(glfw.KEY_N) or window.key_just_pressed(glfw.KEY_RIGHT_BRACKET):
         return roster.step(1)
     if window.key_just_pressed(glfw.KEY_P) or window.key_just_pressed(glfw.KEY_LEFT_BRACKET):
@@ -87,6 +86,7 @@ def _apply_avatar_swap(
     current_renderer: SkinnedAvatarRenderer | None,
     proc: psutil.Process,
 ) -> SkinnedAvatarRenderer | None:
+    """Cambia al avatar `target`; si falla, vuelve al anterior (o al maniquí) sin cortar el vivo."""
     if target.path == roster.current_path and current_renderer is not None:
         return current_renderer
     t0 = time.perf_counter()
@@ -98,7 +98,7 @@ def _apply_avatar_swap(
             retargeter,
             current_renderer,
         )
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 - un .glb dañado no debe tumbar la transmisión
         print(f"[Avatar] Error al cambiar a {target.path.name}: {exc}")
         fallback_path = prev_path if prev_path.is_file() else ensure_default_mannequin()
         roster.current_path = fallback_path.resolve()
@@ -110,7 +110,7 @@ def _apply_avatar_swap(
                 None,
             )
             return fallback_renderer
-        except Exception:
+        except Exception:  # noqa: BLE001 - sin avatar se sigue transmitiendo el fondo
             return None
     roster.current_path = target.path.resolve()
     elapsed_ms = (time.perf_counter() - t0) * 1000.0
@@ -125,14 +125,14 @@ def _apply_avatar_swap(
 def _create_headless_context() -> moderngl.Context:
     """Crea un contexto OpenGL sin ventana compatible con Linux (EGL), Windows y macOS."""
     if sys.platform.startswith("linux"):
-        try:
+        # EGL funciona sin servidor gráfico; si el driver no lo ofrece, se usa el backend normal.
+        with contextlib.suppress(Exception):
             return moderngl.create_standalone_context(backend="egl")
-        except Exception:
-            pass
     return moderngl.create_standalone_context()
 
 
 def _print_profile_report(stats: RunStats, *, vcam_device: str | None) -> None:
+    """Informe de `--profile`: RAM (pico y final), FPS y latencia."""
     delta_mb = stats.final_rss_mb - stats.baseline_rss_mb
     budget = "OK (< 500 MB)" if stats.peak_rss_mb < 500.0 else "ALTO (>= 500 MB)"
     print("[Perfilado] Resumen de sesión en tiempo real:")
@@ -181,7 +181,7 @@ def run_avatar_loop(
     borderless: bool = False,
     profile: bool = False,
 ) -> RunStats:
-    """Ejecuta el pipeline completo (tracking -> retargeting -> avatar 3D -> ventana / cámara virtual)."""
+    """Bucle en vivo completo: tracking -> retargeting -> avatar 3D -> ventana / cámara virtual."""
     if bg_mode not in _BG_COLORS:
         raise ValueError(f"Fondo inválido: {bg_mode}")
     if camera_framing not in _CAM_MODES:
@@ -244,11 +244,14 @@ def run_avatar_loop(
         mic.start()
 
     try:
-        with WebcamCapture(cam_cfg) as cam, BodyFaceTracker(
-            pose_variant=pose_variant,
-            enable_face=enable_face,
-            hands_mode=hands_mode,
-        ) as tracker:
+        with (
+            WebcamCapture(cam_cfg) as cam,
+            BodyFaceTracker(
+                pose_variant=pose_variant,
+                enable_face=enable_face,
+                hands_mode=hands_mode,
+            ) as tracker,
+        ):
             render_ctx: moderngl.Context | None = None
             if not headless:
                 window = GlfwWindow(
@@ -297,7 +300,8 @@ def run_avatar_loop(
                 vcam_hint = " | [O] Fondo VCam" if vcam_sink is not None else ""
                 print(
                     "[Curituber] Controles: [C] Calibrar | [V] Cámara PIP | "
-                    f"[B] Fondo (transparent/green/dark) | [F] Encuadre (auto/stream/upper/full){vcam_hint} | "
+                    "[B] Fondo (transparent/green/dark) | [F] Encuadre "
+                    f"(auto/stream/upper/full){vcam_hint} | "
                     "[1-9/0/N/P] Cambiar avatar | [Q/ESC] Salir"
                 )
                 _print_avatar_roster(roster)
@@ -345,15 +349,11 @@ def run_avatar_loop(
                         if window.key_just_pressed(glfw.KEY_V):
                             pip_enabled = not pip_enabled
                         if window.key_just_pressed(glfw.KEY_B):
-                            cur_bg = _BG_ORDER[(_BG_ORDER.index(cur_bg) + 1) % len(_BG_ORDER)]
+                            cur_bg = _next_option(_BG_ORDER, cur_bg)
                         if window.key_just_pressed(glfw.KEY_F):
-                            cur_cam_mode = _CAM_MODES[
-                                (_CAM_MODES.index(cur_cam_mode) + 1) % len(_CAM_MODES)
-                            ]
+                            cur_cam_mode = _next_option(_CAM_MODES, cur_cam_mode)
                         if vcam_sink is not None and window.key_just_pressed(glfw.KEY_O):
-                            cur_vcam_bg = VCAM_BG_ORDER[
-                                (VCAM_BG_ORDER.index(cur_vcam_bg) + 1) % len(VCAM_BG_ORDER)
-                            ]
+                            cur_vcam_bg = _next_option(VCAM_BG_ORDER, cur_vcam_bg)
                         swap_target = _handle_window_swap_key(window, roster)
 
                     now_cmd = time.perf_counter()
@@ -383,8 +383,7 @@ def run_avatar_loop(
                     frames += 1
                     track_total_s += t1 - t0
                     rss_mb = proc.memory_info().rss / (1024.0 * 1024.0)
-                    if rss_mb > peak_rss_mb:
-                        peak_rss_mb = rss_mb
+                    peak_rss_mb = max(peak_rss_mb, rss_mb)
 
                     if window is not None and avatar_renderer is not None:
                         tr0 = time.perf_counter()

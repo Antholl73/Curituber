@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import threading
+from typing import Self
+
 import numpy as np
 import sounddevice as sd
 
@@ -102,7 +104,7 @@ class MicLipSync:
             stream.start()
             self._stream = stream
             self._available = True
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - sin micrófono se sigue con lip-sync por cámara
             print(f"[curituber] Aviso: micrófono no disponible ({exc}); lip-sync solo por cámara.")
             self._stream = None
             self._available = False
@@ -127,7 +129,7 @@ class MicLipSync:
                 self._stream = None
         self._available = False
 
-    def __enter__(self) -> MicLipSync:
+    def __enter__(self) -> Self:
         return self.start()
 
     def __exit__(self, *_: object) -> None:

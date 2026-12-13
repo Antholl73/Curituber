@@ -8,12 +8,8 @@ import cv2
 import numpy as np
 
 from curituber.avatar.body_grid import BodyGrid
-from curituber.avatar.hand_rig import (
-    FingerSpec,
-    build_finger_capsules,
-    detect_hand_fingers,
-    palm_trim_mask,
-)
+from curituber.avatar.finger_capsules import build_finger_capsules
+from curituber.avatar.hand_rig import FingerSpec, detect_hand_fingers, palm_trim_mask
 from curituber.avatar.landmarks import CharacterLayout
 from curituber.avatar.parts import ARMS, HEAD, L_ARM, L_LEG, LEGS, R_ARM, R_LEG, TORSO
 from curituber.avatar.pose_points import ManualHandGuides
@@ -198,14 +194,18 @@ class _MeshBuilder:
                     if self._front_alpha is not None
                     else self._body.fg.astype(np.float32)
                 )
-                fingers = detect_hand_fingers(hi_alpha, self._layout, part, manual_guides=side_guides)
+                fingers = detect_hand_fingers(
+                    hi_alpha, self._layout, part, manual_guides=side_guides
+                )
                 if fingers is not None:
                     if abs(pronation) < 1e-4:
                         pronation = float(np.pi * 0.5)
                     posed_m, prog_m = self._pose(part, mask, has_finger_capsules=True)
                     assert prog_m is not None
                     reach_m = self._body.parts.reach[mask] * self._body.cell_m
-                    mask = palm_trim_mask(mask, posed_m.xy, prog_m, reach_m, part, self._rest, fingers)
+                    mask = palm_trim_mask(
+                        mask, posed_m.xy, prog_m, reach_m, part, self._rest, fingers
+                    )
 
         if part in ARMS:
             context = mask

@@ -1,4 +1,4 @@
-"""Captura de cámara de baja latencia multiplataforma (Linux V4L2, Windows DirectShow/MSMF, macOS AVFoundation)."""
+"""Captura de cámara de baja latencia: Linux V4L2, Windows DirectShow/MSMF y macOS AVFoundation."""
 
 from __future__ import annotations
 
@@ -8,6 +8,8 @@ from pathlib import Path
 import struct
 import sys
 import threading
+from typing import Self
+
 import cv2
 import numpy as np
 
@@ -317,7 +319,7 @@ class WebcamCapture:
             self._cap.release()
             self._cap = None
 
-    def __enter__(self) -> WebcamCapture:
+    def __enter__(self) -> Self:
         return self.open()
 
     def __exit__(self, *_: object) -> None:

@@ -88,7 +88,7 @@ class SideProfile:
         if seen:
             axis = np.array(sorted((v, u) for _, u, v in seen))
         else:
-            rows, cols = np.nonzero(alpha >= _SOLID)
+            _, cols = np.nonzero(alpha >= _SOLID)
             axis = np.array([[0.5, float(np.median(cols)) / alpha.shape[1]]])
         return axis[:, 0], axis[:, 1]
 
@@ -159,7 +159,9 @@ def refine_chin_from_profiles(
         return layout
 
     vs = np.linspace(nose_y + 0.25 * span, sh_y, 48, dtype=np.float32)
-    ahead = np.mean([SideProfile(v, layout, front_alpha).depth_at(vs)[0] for v in side_views], axis=0)
+    ahead = np.mean(
+        [SideProfile(v, layout, front_alpha).depth_at(vs)[0] for v in side_views], axis=0
+    )
 
     # La garganta es el mínimo de profundidad en la mitad inferior entre nariz y hombros.
     throat_start = len(vs) // 2
@@ -172,7 +174,11 @@ def refine_chin_from_profiles(
     peak_i = int(np.argmax(above))
     # Preferir un pico local cercano a la garganta si sobresale al menos 1 cm sobre ella.
     for i in range(min_i - 2, 1, -1):
-        if ahead[i] >= ahead[i - 1] and ahead[i] >= ahead[i + 1] and ahead[i] - ahead[min_i] >= 0.010:
+        if (
+            ahead[i] >= ahead[i - 1]
+            and ahead[i] >= ahead[i + 1]
+            and ahead[i] - ahead[min_i] >= 0.010
+        ):
             peak_i = i
             break
     if float(ahead[peak_i] - ahead[min_i]) < 0.010:

@@ -10,9 +10,9 @@ import cv2
 import numpy as np
 import pytest
 
+from curituber.avatar.character import build_rigged_character_mesh
 from curituber.avatar.landmarks import infer_character_layout
 from curituber.avatar.mesh_builder import RiggedCharacterMesh
-from curituber.avatar.character import build_rigged_character_mesh
 from curituber.core.topology import (
     LEFT_ANKLE,
     LEFT_ELBOW,
@@ -214,7 +214,12 @@ def test_open_palm_hand_is_pronated_to_standard_t_pose() -> None:
     # Antebrazo de 6cm de ancho en Y, palma abierta de 11cm con pulgar sobresaliendo arriba (+Y).
     xs_w, ys_w = np.meshgrid(np.linspace(0.54, 0.60, 5), np.linspace(1.32, 1.38, 5))
     xs_h, ys_h = np.meshgrid(np.linspace(0.61, 0.70, 8), np.linspace(1.31, 1.42, 8))
-    xy = np.vstack([np.column_stack([xs_w.ravel(), ys_w.ravel()]), np.column_stack([xs_h.ravel(), ys_h.ravel()])])
+    xy = np.vstack(
+        [
+            np.column_stack([xs_w.ravel(), ys_w.ravel()]),
+            np.column_stack([xs_h.ravel(), ys_h.ravel()]),
+        ]
+    )
     prog = np.concatenate([np.full(xs_w.size, 1.9), np.linspace(2.1, 2.5, xs_h.size)])
     reach = np.full(len(xy), 0.03)
 
@@ -231,7 +236,12 @@ def test_open_palm_hand_is_pronated_to_standard_t_pose() -> None:
 
     # Una mano abierta cuyos dedos caen algo hacia abajo (desviación cubital) también se prona.
     xs_u, ys_u = np.meshgrid(np.linspace(0.61, 0.70, 8), np.linspace(1.295, 1.412, 8))
-    xy_ulnar = np.vstack([np.column_stack([xs_w.ravel(), ys_w.ravel()]), np.column_stack([xs_u.ravel(), ys_u.ravel()])])
+    xy_ulnar = np.vstack(
+        [
+            np.column_stack([xs_w.ravel(), ys_w.ravel()]),
+            np.column_stack([xs_u.ravel(), ys_u.ravel()]),
+        ]
+    )
     assert hand_pronation_angle(L_ARM, xy_ulnar, prog, reach, rest) == pytest.approx(np.pi * 0.5)
 
     # Una mano relajada de canto (dedos curvados hacia -Y) no se gira.
@@ -242,7 +252,8 @@ def test_open_palm_hand_is_pronated_to_standard_t_pose() -> None:
 
 def test_open_hand_fingers_build_volumetric_3d_capsules() -> None:
     """Una mano abierta genera 5 cápsulas 3D con volumen real y 2 falanges por dedo."""
-    from curituber.avatar.hand_rig import build_finger_capsules, detect_hand_fingers
+    from curituber.avatar.finger_capsules import build_finger_capsules
+    from curituber.avatar.hand_rig import detect_hand_fingers
     from curituber.avatar.parts import L_ARM
     from curituber.avatar.rest_skeleton import fit_rest_skeleton
 
@@ -303,7 +314,11 @@ def test_open_hand_fingers_build_volumetric_3d_capsules() -> None:
     assert set(fmesh.knuckles) == expected_bones
     # Volumen 3D real en Y (grosor palma-dorso > 12mm, nunca plano z=0).
     assert float(fmesh.positions[:, 1].max() - fmesh.positions[:, 1].min()) > 0.012
-    assert fmesh.knuckles["leftThumb"][2] > fmesh.knuckles["leftIndex"][2] > fmesh.knuckles["leftPinky"][2]
+    assert (
+        fmesh.knuckles["leftThumb"][2]
+        > fmesh.knuckles["leftIndex"][2]
+        > fmesh.knuckles["leftPinky"][2]
+    )
     assert fmesh.knuckles["leftMiddleTip"][0] > fmesh.knuckles["leftMiddle"][0]
     # El pulgar tiene una ligera caída palmar (-Y) respecto al plano del índice para no quedar plano.
     assert fmesh.knuckles["leftThumbTip"][1] < fmesh.knuckles["leftIndexTip"][1]
@@ -329,7 +344,12 @@ def test_open_hand_fingers_build_volumetric_3d_capsules() -> None:
         else:
             assert spec.radius_m <= 0.0125
     by_name = {s.name: s for s in specs}
-    assert by_name["Pinky"].base_local[1] < by_name["Ring"].base_local[1] < by_name["Middle"].base_local[1] < by_name["Index"].base_local[1]
+    assert (
+        by_name["Pinky"].base_local[1]
+        < by_name["Ring"].base_local[1]
+        < by_name["Middle"].base_local[1]
+        < by_name["Index"].base_local[1]
+    )
     # En una mano en abanico, las bases de meñique e índice deben ser más estrechas que las puntas (ancladas en la palma).
     base_span = by_name["Index"].base_local[1] - by_name["Pinky"].base_local[1]
     tip_span = by_name["Index"].tip_local[1] - by_name["Pinky"].tip_local[1]
@@ -347,7 +367,11 @@ def test_open_hand_fingers_build_volumetric_3d_capsules() -> None:
     from curituber.avatar.hand_rig import palm_trim_mask
 
     wx_r, wy_r, _ = rest["leftHand"]
-    ix_b, th_b, th_t = by_name["Index"].base_local, by_name["Thumb"].base_local, by_name["Thumb"].tip_local
+    ix_b, th_b, th_t = (
+        by_name["Index"].base_local,
+        by_name["Thumb"].base_local,
+        by_name["Thumb"].tip_local,
+    )
     web_pt = (0.5 * (ix_b[0] + th_b[0]) - 0.004, 0.5 * (ix_b[1] + th_b[1]))
     thumb_mid_pt = (0.5 * (th_b[0] + th_t[0]), 0.5 * (th_b[1] + th_t[1]))
     test_pts = np.array(

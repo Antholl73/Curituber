@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from types import SimpleNamespace
+
 import numpy as np
 import pytest
 
@@ -21,7 +22,6 @@ from curituber.tracking.arm_slot import ArmsOutput
 from curituber.tracking.hands import HandsOutput
 from curituber.tracking.pipeline import BodyFaceTracker
 from curituber.tracking.wrist_guard import PoseWristGuard
-
 
 ASPECT = 4.0 / 3.0
 FPS = 30.0

@@ -1,9 +1,10 @@
-"""Detección de dedos en alta resolución y generación de dedos 3D volumétricos (cápsulas).
+"""Detección de los 5 dedos en alta resolución y recorte limpio de la palma.
 
 Sobre la rejilla del cuerpo (~7.6 mm/celda) los dedos miden solo 2 celdas y quedan planos.
-Aquí se detectan sobre la silueta original (896 px) —o desde guías manuales base/medio/punta—,
-se anclan las bases estrictamente dentro de la palma real, se recorta la palma limpiamente y
-se generan 5 cápsulas 3D cerradas por ambos extremos con 2 falanges y textura palma/dorso.
+Aquí se detectan sobre la silueta original (896 px) —o desde guías manuales base/medio/punta—
+y se anclan las bases estrictamente dentro de la palma real. Todo se mide en el marco local
+de la muñeca: `along` (hacia los dedos) y `across` (hacia el pulgar), en metros.
+Las cápsulas 3D que se construyen con estos datos viven en `finger_capsules.py`.
 """
 
 from __future__ import annotations
@@ -18,16 +19,12 @@ from curituber.avatar.landmarks import CharacterLayout
 from curituber.avatar.parts import L_ARM
 from curituber.avatar.pose_points import HandFingerGuides
 from curituber.avatar.rest_skeleton import Joint
-from curituber.retarget.skeleton import CANONICAL_BONES
 
-_JOINT_INDEX = {name: i for i, name in enumerate(CANONICAL_BONES)}
-_FOUR_FINGERS = ("Pinky", "Ring", "Middle", "Index")
-_ORDERED_FINGERS = (*_FOUR_FINGERS, "Thumb")
+FOUR_FINGERS = ("Pinky", "Ring", "Middle", "Index")
+_ORDERED_FINGERS = (*FOUR_FINGERS, "Thumb")
 _MIN_TIP_DIST_M = 0.072
 _MAX_HAND_REACH_M = 0.24
 _MIN_PEAKS = 3
-_RADIAL_SEGS = 12
-_PALM_ANCHOR_M = 0.018  # Anclaje interno dirigido hacia el centro de la palma
 
 
 @dataclass(frozen=True)
@@ -44,28 +41,11 @@ class FingerSpec:
     tip_uv: tuple[float, float]
 
 
-@dataclass(frozen=True)
-class HandFingerMesh:
-    """Malla 3D volumétrica de los 5 dedos de una mano lista para sumar al avatar."""
+def hand_frame(layout: CharacterLayout, part: int) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Marco local de la mano `(muñeca, eje along, eje across)` en metros 2D de la imagen frontal.
 
-    positions: np.ndarray  # (V, 3) float32
-    normals: np.ndarray  # (V, 3) float32
-    front_uv: np.ndarray  # (V, 2) float32 en [0..1] de la imagen frontal
-    dorsal: np.ndarray  # (V,) float32 [0=palma, 1=dorso]
-    joints: np.ndarray  # (V, 4) uint16
-    weights: np.ndarray  # (V, 4) float32
-    indices: np.ndarray  # (I,) uint32
-    knuckles: dict[str, Joint]  # Pivotes 3D MCP/CMC y PIP/MCP ya pronados
-    ring_grid: tuple[int, int, int]  # (n_fingers, n_rings, n_cols) para empaquetado UV
-
-
-def _smoothstep(x: np.ndarray, low: float, high: float) -> np.ndarray:
-    t = np.clip((x - low) / max(1e-6, high - low), 0.0, 1.0)
-    return t * t * (3.0 - 2.0 * t)
-
-
-def _hand_frame(layout: CharacterLayout, part: int) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Devuelve `(wrist_w, dir_src, up_src)` en metros 2D de la imagen frontal."""
+    `along` sigue el antebrazo (codo -> muñeca) y `across` es su perpendicular hacia el pulgar.
+    """
     side = 1.0 if part == L_ARM else -1.0
     el_uv, wr_uv = (layout.el_l, layout.wr_l) if part == L_ARM else (layout.el_r, layout.wr_r)
     el_w = np.array(layout.to_world_xy(*el_uv), dtype=np.float64)
@@ -84,12 +64,13 @@ def _uv_to_local(
     up_src: np.ndarray,
     uv: tuple[float, float],
 ) -> tuple[float, float]:
+    """UV de la imagen frontal -> `(along, across)` en metros respecto a la muñeca."""
     wx, wy = layout.to_world_xy(uv[0], uv[1])
     rx, ry = wx - wr_w[0], wy - wr_w[1]
     return float(rx * dir_src[0] + ry * dir_src[1]), float(rx * up_src[0] + ry * up_src[1])
 
 
-def _local_to_front_uv(
+def local_to_front_uv(
     layout: CharacterLayout,
     wr_w: np.ndarray,
     dir_src: np.ndarray,
@@ -97,6 +78,7 @@ def _local_to_front_uv(
     along: np.ndarray,
     across: np.ndarray,
 ) -> tuple[np.ndarray, np.ndarray]:
+    """Inverso de `_uv_to_local`: puntos `(along, across)` de la mano -> UV de la imagen frontal."""
     wx = wr_w[0] + along * dir_src[0] + across * up_src[0]
     wy = wr_w[1] + along * dir_src[1] + across * up_src[1]
     return layout.to_image_uv(wx, wy)
@@ -109,7 +91,8 @@ def _point_uv(
     up_src: np.ndarray,
     local_pt: tuple[float, float],
 ) -> tuple[float, float]:
-    u, v = _local_to_front_uv(
+    """Punto `(along, across)` de la mano -> UV de la imagen frontal, acotado a [0, 1]."""
+    u, v = local_to_front_uv(
         layout, wr_w, dir_src, up_src, np.array([local_pt[0]]), np.array([local_pt[1]])
     )
     return float(np.clip(u[0], 0.0, 1.0)), float(np.clip(v[0], 0.0, 1.0))
@@ -122,7 +105,7 @@ def _sample_hand_pixels_hi_res(
 ) -> tuple[np.ndarray, np.ndarray]:
     """Extrae los píxeles de la mano en la imagen de alta resolución en `(along, across)` metros."""
     h, w = alpha.shape
-    wr_w, dir_src, up_src = _hand_frame(layout, part)
+    wr_w, dir_src, up_src = hand_frame(layout, part)
     wr_u, wr_v = layout.to_image_uv(np.array([wr_w[0]]), np.array([wr_w[1]]))
     cx, cy = int(round(float(wr_u[0]) * w)), int(round(float(wr_v[0]) * h))
     rad_px = max(24, int(round(_MAX_HAND_REACH_M / max(1e-4, layout.meter_per_norm_y) * h)))
@@ -162,14 +145,16 @@ def _detect_tips_hi_res(
     """Detecta las 5 puntas `(along, across)` m con resolución angular de 2° sobre la mano 896px."""
     if len(along) < 40:
         return None
-    dists = np.hypot(along, across)
-    angles = np.degrees(np.arctan2(across, np.maximum(1e-4, along)))
-    bins = np.linspace(-80.0, 90.0, 86)  # 2° por bin
+    # Perfil polar de la mano: distancia máxima a la muñeca por sector angular de 2°.
+    # Un único pase con `np.maximum.at` en lugar de enmascarar todos los píxeles 85 veces.
+    bins = np.linspace(-80.0, 90.0, 86)
+    reach = along > 0.015
+    angles = np.degrees(np.arctan2(across[reach], np.maximum(1e-4, along[reach])))
+    dists = np.hypot(along[reach], across[reach]).astype(np.float32)
+    bin_idx = np.searchsorted(bins, angles, side="right") - 1
+    in_range = (bin_idx >= 0) & (bin_idx < len(bins) - 1)
     max_d = np.zeros(len(bins) - 1, dtype=np.float32)
-    for bi in range(len(bins) - 1):
-        in_b = (angles >= bins[bi]) & (angles < bins[bi + 1]) & (along > 0.015)
-        if np.any(in_b):
-            max_d[bi] = float(dists[in_b].max())
+    np.maximum.at(max_d, bin_idx[in_range], dists[in_range])
 
     smooth = np.convolve(np.pad(max_d, 1, mode="edge"), [0.25, 0.5, 0.25], mode="valid")
     peaks: list[tuple[int, float, float]] = []
@@ -240,7 +225,7 @@ def _measure_segment_radius(
     *,
     fname: str,
 ) -> float:
-    """Mide el radio real por cortes transversales hasta el primer borde vacío (sin sumar vecinos)."""
+    """Radio real del dedo: cortes transversales hasta el primer borde vacío (sin sumar vecinos)."""
     if fname == "Thumb":
         lo_r, hi_r = 0.0080, 0.0120
     elif fname == "Pinky":
@@ -291,11 +276,12 @@ def _auto_bases_in_palm(
     if span is None:
         span = _palm_span_at(along, across, knuckle_al * 0.80, half_band=0.016, ac_limit=ac_lim)
 
-    four_ac_raw = [tips[f][1] for f in _FOUR_FINGERS]
+    four_ac_raw = [tips[f][1] for f in FOUR_FINGERS]
     mean_four_ac = sum(four_ac_raw) / 4.0
     if span is not None:
         p_lo, p_hi = span
-        # Margen de 7 mm respecto al filo de la palma para que meñique e índice nazcan bien apoyados.
+        # Margen de 7 mm respecto al filo de la palma para que meñique e índice nazcan bien
+        # apoyados.
         margin = min(0.007, 0.14 * (p_hi - p_lo))
         inner_lo, inner_hi = p_lo + margin, p_hi - margin
         raw_lo, raw_hi = min(four_ac_raw), max(four_ac_raw)
@@ -303,15 +289,15 @@ def _auto_bases_in_palm(
         # Reproyectar las 4 columnas dentro del tramo sólido de la palma conservando su proporción.
         mapped_ac = {
             fname: inner_lo + ((tips[fname][1] - raw_lo) / raw_span) * (inner_hi - inner_lo)
-            for fname in _FOUR_FINGERS
+            for fname in FOUR_FINGERS
         }
     else:
-        mapped_ac = {fname: 0.72 * tips[fname][1] + 0.28 * mean_four_ac for fname in _FOUR_FINGERS}
+        mapped_ac = {fname: 0.72 * tips[fname][1] + 0.28 * mean_four_ac for fname in FOUR_FINGERS}
 
     bases: dict[str, tuple[float, float]] = {}
     mids: dict[str, tuple[float, float]] = {}
     arch_off = {"Pinky": -0.007, "Ring": -0.001, "Middle": 0.003, "Index": -0.001}
-    for fname in _FOUR_FINGERS:
+    for fname in FOUR_FINGERS:
         tip_al, tip_ac = tips[fname]
         b_al = min(max(0.026, knuckle_al + arch_off[fname]), max(0.020, tip_al - 0.024))
         b_ac = mapped_ac[fname]
@@ -343,22 +329,18 @@ def detect_hand_fingers(
     part: int,
     *,
     manual_guides: HandFingerGuides | None = None,
-    manual_tips: dict[str, tuple[float, float]] | None = None,
 ) -> list[FingerSpec] | None:
     """Detecta los 5 dedos en la silueta 896px y aplica cualquier guía manual (base/medio/punta)."""
-    wr_w, dir_src, up_src = _hand_frame(layout, part)
+    wr_w, dir_src, up_src = hand_frame(layout, part)
     along, across = _sample_hand_pixels_hi_res(alpha, layout, part)
     tips = _detect_tips_hi_res(along, across) or {}
 
-    guides: HandFingerGuides = {}
-    if manual_tips:
-        for fname, uv in manual_tips.items():
-            if fname in _ORDERED_FINGERS:
-                guides.setdefault(fname, {})["tip"] = uv
-    if manual_guides:
-        for fname, roles in manual_guides.items():
-            if fname in _ORDERED_FINGERS:
-                guides.setdefault(fname, {}).update(roles)
+    # Las guías a mano (base/medio/punta) mandan sobre lo detectado en la silueta.
+    guides: HandFingerGuides = {
+        fname: dict(roles)
+        for fname, roles in (manual_guides or {}).items()
+        if fname in _ORDERED_FINGERS
+    }
 
     for fname, roles in guides.items():
         if "tip" in roles:
@@ -393,19 +375,23 @@ def detect_hand_fingers(
         raw_radius[fname] = _measure_segment_radius(along, across, ref_start, tip, fname=fname)
 
     # Limitar el radio de cada uno de los 4 dedos al espacio real entre nudillos vecinos.
-    four_sorted = sorted(_FOUR_FINGERS, key=lambda n: resolved_base[n][1])
+    four_sorted = sorted(FOUR_FINGERS, key=lambda n: resolved_base[n][1])
     for i, fname in enumerate(four_sorted):
         gaps = []
         if i > 0:
-            gaps.append(math.hypot(
-                resolved_base[fname][0] - resolved_base[four_sorted[i - 1]][0],
-                resolved_base[fname][1] - resolved_base[four_sorted[i - 1]][1],
-            ))
+            gaps.append(
+                math.hypot(
+                    resolved_base[fname][0] - resolved_base[four_sorted[i - 1]][0],
+                    resolved_base[fname][1] - resolved_base[four_sorted[i - 1]][1],
+                )
+            )
         if i + 1 < len(four_sorted):
-            gaps.append(math.hypot(
-                resolved_base[four_sorted[i + 1]][0] - resolved_base[fname][0],
-                resolved_base[four_sorted[i + 1]][1] - resolved_base[fname][1],
-            ))
+            gaps.append(
+                math.hypot(
+                    resolved_base[four_sorted[i + 1]][0] - resolved_base[fname][0],
+                    resolved_base[four_sorted[i + 1]][1] - resolved_base[fname][1],
+                )
+            )
         if gaps:
             raw_radius[fname] = min(raw_radius[fname], max(0.0055, 0.50 * min(gaps)))
 
@@ -436,7 +422,7 @@ def palm_trim_mask(
     rest: dict[str, Joint],
     fingers: list[FingerSpec],
 ) -> np.ndarray:
-    """Recorta solo los dedos 2D planos preservando intacta toda la palma y la membrana del pulgar."""
+    """Recorta solo los dedos 2D planos; la palma y la membrana del pulgar quedan intactas."""
     prefix = "left" if part == L_ARM else "right"
     side = 1.0 if part == L_ARM else -1.0
     wx, wy, _ = rest[f"{prefix}Hand"]
@@ -444,7 +430,7 @@ def palm_trim_mask(
     ac = posed_xy[:, 1] - wy
 
     by_name = {f.name: f for f in fingers}
-    four = sorted((by_name[n] for n in _FOUR_FINGERS), key=lambda f: f.base_local[1])
+    four = sorted((by_name[n] for n in FOUR_FINGERS), key=lambda f: f.base_local[1])
     index_f = by_name["Index"]
     thumb_f = by_name["Thumb"]
 
@@ -489,229 +475,3 @@ def palm_trim_mask(
     rows, cols = np.nonzero(mask)
     trimmed[rows[keep], cols[keep]] = True
     return trimmed
-
-
-def _unit_vec(v: np.ndarray, fallback: np.ndarray) -> np.ndarray:
-    n = float(np.linalg.norm(v))
-    return (v / n) if n > 1e-6 else fallback.copy()
-
-
-def build_finger_capsules(
-    part: int,
-    layout: CharacterLayout,
-    rest: dict[str, Joint],
-    fingers: list[FingerSpec],
-    pronation: float,
-) -> HandFingerMesh:
-    """Genera 5 cápsulas 3D cerradas por ambos extremos con raíces dirigidas al centro de la palma."""
-    prefix = "left" if part == L_ARM else "right"
-    side = 1.0 if part == L_ARM else -1.0
-    wx, wy, _ = rest[f"{prefix}Hand"]
-    arm_y = rest[f"{prefix}UpperArm"][1]
-    wr_w, dir_src, up_src = _hand_frame(layout, part)
-    hand_j = _JOINT_INDEX[f"{prefix}Hand"]
-
-    ca, sa = math.cos(pronation), math.sin(pronation)
-    thetas = np.linspace(0.0, 2.0 * math.pi, _RADIAL_SEGS + 1, dtype=np.float64)
-    cos_t, sin_t = np.cos(thetas), np.sin(thetas)
-    dorsal_ring = _smoothstep(sin_t, -0.25, 0.25).astype(np.float32)
-
-    def to_3d(local_pt: tuple[float, float], y_palmar: float = 0.0) -> np.ndarray:
-        px = wx + side * local_pt[0]
-        dy = (wy + local_pt[1]) - arm_y
-        return np.array([px, arm_y + dy * ca + y_palmar, dy * sa], dtype=np.float64)
-
-    # Centro sólido de la palma: los anclajes enterrados (s < 0) siempre apuntan hacia aquí dentro.
-    by_name = {f.name: f for f in fingers}
-    four_bases = [by_name[n].base_local for n in _FOUR_FINGERS]
-    palm_center_2d = (
-        0.52 * sum(b[0] for b in four_bases) / 4.0,
-        sum(b[1] for b in four_bases) / 4.0,
-    )
-    palm_center_3d = to_3d(palm_center_2d, 0.0)
-
-    all_pos, all_nrm, all_uv, all_dorsal = [], [], [], []
-    all_jnt, all_wgt, all_idx = [], [], []
-    knuckles: dict[str, Joint] = {}
-    vert_offset = 0
-    n_rings_out = 0
-    world_up = np.array([0.0, 1.0, 0.0], dtype=np.float64)
-
-    for f in fingers:
-        is_thumb = f.name == "Thumb"
-        y_drops = (0.0, -0.004, -0.007) if is_thumb else (0.0, 0.0, 0.0)
-        p0 = to_3d(f.base_local, y_drops[0])
-        p1 = to_3d(f.mid_local, y_drops[1])
-        p2 = to_3d(f.tip_local, y_drops[2])
-
-        knuckles[f"{prefix}{f.name}"] = (float(p0[0]), float(p0[1]), float(p0[2]))
-        knuckles[f"{prefix}{f.name}Tip"] = (float(p1[0]), float(p1[1]), float(p1[2]))
-
-        v1, v2 = p1 - p0, p2 - p1
-        len1 = max(0.012, float(np.linalg.norm(v1)))
-        len2 = max(0.012, float(np.linalg.norm(v2)))
-        d1 = _unit_vec(v1, np.array([side, 0.0, 0.0], dtype=np.float64))
-        d2 = _unit_vec(v2, d1)
-        # Dirección de raíz hacia el interior de la palma (evita que s < 0 asome por el costado).
-        to_palm_3d = _unit_vec(palm_center_3d - p0, -d1)
-        d_root = _unit_vec(0.45 * (-d1) + 0.55 * to_palm_3d, to_palm_3d)
-        total_len = len1 + len2
-
-        r = f.radius_m
-        r_cap = min(r * 0.92, len2 * 0.38)
-        d2_body = max(0.005, len2 - r_cap)
-        body_end = len1 + d2_body
-        anchor = min(_PALM_ANCHOR_M, 0.75 * len1)
-
-        s_vals = np.array(
-            [
-                -anchor,
-                -0.42 * anchor,
-                0.0,
-                0.18 * len1,
-                0.52 * len1,
-                0.84 * len1,
-                len1,
-                len1 + 0.18 * d2_body,
-                len1 + 0.48 * d2_body,
-                len1 + 0.78 * d2_body,
-                body_end,
-                body_end + 0.42 * r_cap,
-                body_end + 0.78 * r_cap,
-                total_len,
-            ],
-            dtype=np.float64,
-        )
-        n_rings_out = len(s_vals)
-        cap_t = np.clip((s_vals - body_end) / max(1e-5, r_cap), 0.0, 1.0)
-        taper = 1.0 - 0.15 * np.clip(s_vals / max(1e-4, total_len), 0.0, 1.0)
-        rad_scale = np.where(cap_t > 0.0, np.sqrt(np.maximum(0.0, 1.0 - cap_t * cap_t)), 1.0) * taper
-        # Cerrar y afinar suavemente la raíz enterrada (cápsula estanca por ambos lados).
-        rad_scale[0] = 0.08
-        rad_scale[1] = 0.82
-        rad_scale[-1] = 0.02
-
-        n_cols = _RADIAL_SEGS + 1
-        f_pos = np.empty((n_rings_out, n_cols, 3), dtype=np.float32)
-        f_nrm = np.empty((n_rings_out, n_cols, 3), dtype=np.float32)
-        f_uv = np.empty((n_rings_out, n_cols, 2), dtype=np.float32)
-        f_dor = np.broadcast_to(dorsal_ring[None, :], (n_rings_out, n_cols)).copy()
-
-        fj = _JOINT_INDEX[f"{prefix}{f.name}"]
-        tj = _JOINT_INDEX[f"{prefix}{f.name}Tip"]
-        w_prox = _smoothstep(s_vals, -0.005, 0.22 * len1).astype(np.float32)
-        w_dist = _smoothstep(s_vals, len1 - 0.16 * len1, len1 + 0.20 * len2).astype(np.float32)
-
-        f_jnt = np.zeros((n_rings_out, n_cols, 4), dtype=np.uint16)
-        f_jnt[:, :, 0] = hand_j
-        f_jnt[:, :, 1] = fj
-        f_jnt[:, :, 2] = tj
-        f_wgt = np.zeros((n_rings_out, n_cols, 4), dtype=np.float32)
-        f_wgt[:, :, 0] = (1.0 - w_prox)[:, None]
-        f_wgt[:, :, 1] = (w_prox * (1.0 - w_dist))[:, None]
-        f_wgt[:, :, 2] = (w_prox * w_dist)[:, None]
-
-        b2 = np.array(f.base_local, dtype=np.float64)
-        m2 = np.array(f.mid_local, dtype=np.float64)
-        t2 = np.array(f.tip_local, dtype=np.float64)
-        pc2 = np.array(palm_center_2d, dtype=np.float64)
-        d1_2d = m2 - b2
-        d2_2d = t2 - m2
-        d1_2d_u = d1_2d / max(1e-5, float(np.hypot(*d1_2d)))
-        d2_2d_u = d2_2d / max(1e-5, float(np.hypot(*d2_2d)))
-        to_pc2 = pc2 - b2
-        to_pc2_u = to_pc2 / max(1e-5, float(np.hypot(*to_pc2)))
-        root_2d_u = 0.45 * (-d1_2d_u) + 0.55 * to_pc2_u
-        root_2d_u /= max(1e-5, float(np.hypot(*root_2d_u)))
-        joint_blend = max(0.004, 0.18 * min(len1, len2))
-
-        for ri, (s, rs, ct) in enumerate(zip(s_vals, rad_scale, cap_t, strict=True)):
-            if s < 0.0:
-                center = p0 + (-s) * d_root
-                c2d = b2 + (-s) * root_2d_u
-                tan = _unit_vec(-d_root, d1)
-                tan2 = -root_2d_u
-            elif s <= len1:
-                frac = s / len1
-                center = p0 + s * d1
-                c2d = b2 + frac * d1_2d
-                tb = float(_smoothstep(np.array([s]), len1 - joint_blend, len1 + joint_blend)[0])
-                tan = _unit_vec((1.0 - tb) * d1 + tb * d2, d1)
-                tan2 = (1.0 - tb) * d1_2d_u + tb * d2_2d_u
-            else:
-                frac = (s - len1) / len2
-                center = p1 + (s - len1) * d2
-                c2d = m2 + frac * d2_2d
-                tb = float(_smoothstep(np.array([s]), len1 - joint_blend, len1 + joint_blend)[0])
-                tan = _unit_vec((1.0 - tb) * d1 + tb * d2, d2)
-                tan2 = (1.0 - tb) * d1_2d_u + tb * d2_2d_u
-
-            up_proj = world_up - float(np.dot(world_up, tan)) * tan
-            axis_up = _unit_vec(up_proj, world_up)
-            axis_lat = _unit_vec(np.cross(axis_up, tan), np.array([0.0, 0.0, 1.0], dtype=np.float64))
-            if float(axis_lat[2]) < 0.0:
-                axis_lat = -axis_lat
-
-            r_lat = r * rs
-            r_up = r * 0.88 * rs
-            off = (r_lat * cos_t)[:, None] * axis_lat + (r_up * sin_t)[:, None] * axis_up
-            f_pos[ri] = (center + off).astype(np.float32)
-
-            if ri == 0:
-                nrm = np.broadcast_to(d_root[None, :], (n_cols, 3)).copy()
-            elif ct > 0.0:
-                radial_n = cos_t[:, None] * axis_lat + sin_t[:, None] * axis_up
-                nrm = np.sqrt(max(0.0, 1.0 - ct * ct)) * radial_n + ct * tan[None, :]
-            else:
-                nrm = cos_t[:, None] * axis_lat + (sin_t / 0.88)[:, None] * axis_up
-            nrm /= np.maximum(1e-6, np.linalg.norm(nrm, axis=1, keepdims=True))
-            f_nrm[ri] = nrm.astype(np.float32)
-
-            tan2 = tan2 / max(1e-5, float(np.hypot(*tan2)))
-            lat_al, lat_ac = -tan2[1], tan2[0]
-            if lat_ac < 0.0:
-                lat_al, lat_ac = -lat_al, -lat_ac
-            al_ring = c2d[0] + lat_al * (r_lat * 0.80 * cos_t)
-            ac_ring = c2d[1] + lat_ac * (r_lat * 0.80 * cos_t)
-            u_r, v_r = _local_to_front_uv(layout, wr_w, dir_src, up_src, al_ring, ac_ring)
-            f_uv[ri, :, 0] = np.clip(u_r, 0.0, 1.0)
-            f_uv[ri, :, 1] = np.clip(v_r, 0.0, 1.0)
-
-        pos_flat = f_pos.reshape(-1, 3)
-        nrm_flat = f_nrm.reshape(-1, 3)
-        tris = []
-        for ri in range(n_rings_out - 1):
-            row0, row1 = ri * n_cols, (ri + 1) * n_cols
-            for ci in range(_RADIAL_SEGS):
-                a, b = row0 + ci, row0 + ci + 1
-                c, d = row1 + ci, row1 + ci + 1
-                tris.append((a, c, b))
-                tris.append((b, c, d))
-        tris_arr = np.array(tris, dtype=np.uint32)
-        e1 = pos_flat[tris_arr[:, 1]] - pos_flat[tris_arr[:, 0]]
-        e2 = pos_flat[tris_arr[:, 2]] - pos_flat[tris_arr[:, 0]]
-        face_n = np.cross(e1, e2)
-        avg_n = nrm_flat[tris_arr].mean(axis=1)
-        if float(np.sum(face_n * avg_n)) < 0.0:
-            tris_arr = tris_arr[:, [0, 2, 1]]
-
-        all_pos.append(pos_flat)
-        all_nrm.append(nrm_flat)
-        all_uv.append(f_uv.reshape(-1, 2))
-        all_dorsal.append(f_dor.reshape(-1))
-        all_jnt.append(f_jnt.reshape(-1, 4))
-        all_wgt.append(f_wgt.reshape(-1, 4))
-        all_idx.append((tris_arr.ravel() + vert_offset).astype(np.uint32))
-        vert_offset += len(pos_flat)
-
-    return HandFingerMesh(
-        positions=np.concatenate(all_pos, axis=0),
-        normals=np.concatenate(all_nrm, axis=0),
-        front_uv=np.concatenate(all_uv, axis=0),
-        dorsal=np.concatenate(all_dorsal, axis=0),
-        joints=np.concatenate(all_jnt, axis=0),
-        weights=np.concatenate(all_wgt, axis=0),
-        indices=np.concatenate(all_idx, axis=0),
-        knuckles=knuckles,
-        ring_grid=(len(fingers), n_rings_out, _RADIAL_SEGS + 1),
-    )

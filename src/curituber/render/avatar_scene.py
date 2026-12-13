@@ -80,7 +80,9 @@ class SkinnedAvatarRenderer:
         self._asset: SkinnedAvatarAsset | None = asset
         self._prog = ctx.program(vertex_shader=SKIN_VERT_SHADER, fragment_shader=SKIN_FRAG_SHADER)
 
-        self._vbo_pos = ctx.buffer(np.ascontiguousarray(asset.positions, dtype=np.float32).tobytes())
+        self._vbo_pos = ctx.buffer(
+            np.ascontiguousarray(asset.positions, dtype=np.float32).tobytes()
+        )
         self._vbo_nrm = ctx.buffer(np.ascontiguousarray(asset.normals, dtype=np.float32).tobytes())
         self._vbo_col = ctx.buffer(np.ascontiguousarray(asset.colors, dtype=np.float32).tobytes())
         self._vbo_uv = ctx.buffer(np.ascontiguousarray(asset.uvs, dtype=np.float32).tobytes())
@@ -138,7 +140,9 @@ class SkinnedAvatarRenderer:
         if self._asset is None:
             return
         fr = self._asset.face_rig
-        self._set_uniform("u_mouth_open", float(np.clip(pose.mouth_open, 0.0, 1.0)) if fr.has_mouth else 0.0)
+        self._set_uniform(
+            "u_mouth_open", float(np.clip(pose.mouth_open, 0.0, 1.0)) if fr.has_mouth else 0.0
+        )
         self._set_uniform("u_smile", float(np.clip(pose.smile, 0.0, 1.0)) if fr.has_mouth else 0.0)
 
     def render(
@@ -178,7 +182,9 @@ class SkinnedAvatarRenderer:
         )
         self._prog["u_view"].write(np.ascontiguousarray(view.T, dtype=np.float32).tobytes())
         self._prog["u_proj"].write(np.ascontiguousarray(proj.T, dtype=np.float32).tobytes())
-        self._prog["u_joints"].write(np.ascontiguousarray(self._joint_mats, dtype=np.float32).tobytes())
+        self._prog["u_joints"].write(
+            np.ascontiguousarray(self._joint_mats, dtype=np.float32).tobytes()
+        )
         self._upload_face_pose(pose)
 
         if self._texture is not None:

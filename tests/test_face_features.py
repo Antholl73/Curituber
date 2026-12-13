@@ -9,14 +9,21 @@ import numpy as np
 from PIL import Image, ImageDraw
 import pytest
 
-from curituber.app.points_editor import PointsModel
+from curituber.app.points_model import PointsModel
 from curituber.avatar.character import build_rigged_character_mesh
 from curituber.avatar.face_features import detect_face_features
 from curituber.avatar.glb_writer import write_rigged_glb
 from curituber.avatar.landmarks import infer_character_layout
 from curituber.avatar.pose_points import face_points_in_crop, load_points, save_points
 from curituber.core.math3d import quat_from_axis_angle, quat_identity
-from curituber.core.topology import LEFT_EYE, LEFT_SHOULDER, NOSE, POSE_LANDMARK_COUNT, RIGHT_EYE, RIGHT_SHOULDER
+from curituber.core.topology import (
+    LEFT_EYE,
+    LEFT_SHOULDER,
+    NOSE,
+    POSE_LANDMARK_COUNT,
+    RIGHT_EYE,
+    RIGHT_SHOULDER,
+)
 from curituber.core.types import AvatarPose
 from curituber.render.avatar_scene import MAX_JOINTS, compute_skin_matrices
 from curituber.render.glb_loader import load_glb_avatar
@@ -131,7 +138,9 @@ def test_face_editor_mode_overrides_mouth_and_glb_skips_absent_jaw(tmp_path: Pat
     assert asset.face_rig.has_mouth is False
 
     rots = {b: quat_identity() for b in CANONICAL_BONES}
-    rots["jaw"] = quat_from_axis_angle(np.array([1.0, 0.0, 0.0], dtype=np.float32), math.radians(25.0))
+    rots["jaw"] = quat_from_axis_angle(
+        np.array([1.0, 0.0, 0.0], dtype=np.float32), math.radians(25.0)
+    )
     live_pose = AvatarPose(
         root_translation=np.zeros((3,), dtype=np.float32),
         local_rotations=rots,
@@ -150,6 +159,26 @@ def test_face_editor_mode_overrides_mouth_and_glb_skips_absent_jaw(tmp_path: Pat
     assert np.allclose(mats[jaw_idx], np.eye(4, dtype=np.float32), atol=1e-4)
 
 
+def test_face_mode_works_when_mouth_was_saved_as_absent() -> None:
+    """Regresión: con `boca=None` guardado, entrar al modo Cara fallaba con KeyError."""
+    from curituber.app.points_editor import _render_view
+    from curituber.avatar.pose_points import EDITABLE_POINTS
+
+    pts = {name: (0.5, 0.1 + 0.05 * i) for i, name in enumerate(EDITABLE_POINTS)}
+    pts["boca"] = None
+    model = PointsModel(pts)
+    while model.mode != "face":
+        model.cycle_mode()
+
+    assert "boca" in model.active_points() and "boca" in model.hidden
+    assert model.nearest(*model.position["boca"]) == "boca"
+    canvas, _ = _render_view(
+        np.zeros((64, 48, 3), dtype=np.uint8), model, model.viewport(), (320, 240)
+    )
+    assert canvas.shape == (240, 320, 3)
+    assert model.result()["boca"] is None  # Sigue marcada como ausente al guardar
+
+
 def test_gpu_mouth_shader_animates_only_mouth_and_leaves_eyes_untouched(tmp_path: Path) -> None:
     """Valida en GPU que solo se anima la boca (si existe) y los ojos nunca se alteran."""
     import moderngl
@@ -159,7 +188,7 @@ def test_gpu_mouth_shader_animates_only_mouth_and_leaves_eyes_untouched(tmp_path
 
     try:
         ctx = moderngl.create_standalone_context(backend="egl")
-    except Exception:
+    except Exception:  # noqa: BLE001 - sin contexto EGL la prueba se omite
         pytest.skip("Contexto EGL no disponible para render offscreen")
 
     def _make_asset(name: str, *, mouth: bool) -> object:
@@ -195,7 +224,9 @@ def test_gpu_mouth_shader_animates_only_mouth_and_leaves_eyes_untouched(tmp_path
             lower_body_blend=0.0,
         )
 
-    def _render_img(rend: SkinnedAvatarRenderer, fbo: moderngl.Framebuffer, pose: AvatarPose) -> np.ndarray:
+    def _render_img(
+        rend: SkinnedAvatarRenderer, fbo: moderngl.Framebuffer, pose: AvatarPose
+    ) -> np.ndarray:
         fbo.use()
         ctx.clear(0.0, 0.0, 0.0, 0.0)
         rend.render(pose, aspect=1.0, camera_mode="upper")
@@ -209,12 +240,16 @@ def test_gpu_mouth_shader_animates_only_mouth_and_leaves_eyes_untouched(tmp_path
         assert asset_mouth.face_rig.has_shader_face is True
         rend_mouth = SkinnedAvatarRenderer(ctx, asset_mouth)
         img_neutral = _render_img(rend_mouth, fbo, _pose())
-        img_eyes_only = _render_img(rend_mouth, fbo, _pose(blink_l=1.0, blink_r=1.0, gaze=(1.0, -1.0)))
+        img_eyes_only = _render_img(
+            rend_mouth, fbo, _pose(blink_l=1.0, blink_r=1.0, gaze=(1.0, -1.0))
+        )
         img_mouth = _render_img(rend_mouth, fbo, _pose(mouth_open=1.0, smile=0.5))
         rend_mouth.release()
 
         assert np.array_equal(img_neutral, img_eyes_only)
-        diff_mouth = np.abs(img_mouth[:, :, :3].astype(int) - img_neutral[:, :, :3].astype(int)).max(axis=2)
+        diff_mouth = np.abs(
+            img_mouth[:, :, :3].astype(int) - img_neutral[:, :, :3].astype(int)
+        ).max(axis=2)
         assert int((diff_mouth > 20).sum()) >= 25
 
         # 2) Personaje SIN boca: ninguna expresión facial modifica el render.
@@ -223,7 +258,9 @@ def test_gpu_mouth_shader_animates_only_mouth_and_leaves_eyes_untouched(tmp_path
         rend_none = SkinnedAvatarRenderer(ctx, asset_none)
         none_neutral = _render_img(rend_none, fbo, _pose())
         none_active = _render_img(
-            rend_none, fbo, _pose(blink_l=1.0, blink_r=1.0, mouth_open=1.0, smile=1.0, gaze=(1.0, -1.0))
+            rend_none,
+            fbo,
+            _pose(blink_l=1.0, blink_r=1.0, mouth_open=1.0, smile=1.0, gaze=(1.0, -1.0)),
         )
         rend_none.release()
         assert np.array_equal(none_neutral, none_active)

@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 import math
 from pathlib import Path
+
 import mediapipe as mp
 from mediapipe.tasks import python as mp_python
 from mediapipe.tasks.python import vision as mp_vision
@@ -95,7 +96,8 @@ def _pair_assignment_cost(
 
     pose_valid = pose_d2 is not None and pose_d2 <= 0.20
     prev_valid = prev_d2 is not None and prev_d2 <= 0.18
-    # El codo solo habilita alcance amplio si faltan muñeca/previa; nunca penaliza distancia al cruzar.
+    # El codo solo habilita alcance amplio si faltan muñeca/previa; nunca penaliza distancia al
+    # cruzar.
     el_valid = el_d2 is not None and el_d2 <= 0.36
     if not (pose_valid or prev_valid or el_valid):
         return None
@@ -157,7 +159,7 @@ def assign_detected_hands(
     prev_left_wrist: tuple[float, float] | None = None,
     prev_right_wrist: tuple[float, float] | None = None,
 ) -> tuple[int | None, int | None]:
-    """Asocia cada mano a izq/der con costo global 2x2, antebrazo, velocidad previa y lateralidad."""
+    """Asigna cada mano a izq/der: costo global 2x2 con antebrazo, velocidad y lateralidad."""
     n = len(hand_result.hand_landmarks)
     if n == 0:
         return None, None
@@ -182,8 +184,10 @@ def assign_detected_hands(
         or prev_left_wrist is not None
         or prev_right_wrist is not None
     )
-    pose_cross = left_wrist_ok and right_wrist_ok and (
-        abs(float(lw[0]) - float(rw[0])) < 0.14 or float(lw[0]) < float(rw[0])
+    pose_cross = (
+        left_wrist_ok
+        and right_wrist_ok
+        and (abs(float(lw[0]) - float(rw[0])) < 0.14 or float(lw[0]) < float(rw[0]))
     )
     prev_cross = (
         prev_left_wrist is not None
@@ -562,9 +566,7 @@ class HandTracker:
         if pose_wrists is None and idx is not None:
             # Sin Pose, ambas manos acompañan a la única que se ve.
             (sx, sy), (x, y) = seen.wrist_xy, detected[idx]
-            left_xy, right_xy = (
-                (wx + x - sx, wy + y - sy) for wx, wy in (left_xy, right_xy)
-            )
+            left_xy, right_xy = ((wx + x - sx, wy + y - sy) for wx, wy in (left_xy, right_xy))
         live = idx is not None
         return self._output(
             self._left.hold_at(left_xy, ts_s, live), self._right.hold_at(right_xy, ts_s, live)

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 from pathlib import Path
+
 import numpy as np
 
 from curituber.assets.mannequin import build_mannequin_glb
@@ -77,11 +78,12 @@ def test_skin_matrices_apply_root_rotation_and_blink(tmp_path: Path) -> None:
 def test_offscreen_moderngl_skinning_render(tmp_path: Path) -> None:
     import moderngl
     import pytest
+
     from curituber.render.avatar_scene import SkinnedAvatarRenderer
 
     try:
         ctx = moderngl.create_standalone_context(backend="egl")
-    except Exception:
+    except Exception:  # noqa: BLE001 - sin contexto EGL la prueba se omite
         pytest.skip("Contexto EGL headless no disponible en este entorno")
 
     glb_path = tmp_path / "mannequin_gpu.glb"

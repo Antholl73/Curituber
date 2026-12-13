@@ -75,11 +75,6 @@ HAND_POINT_MAP: dict[str, tuple[str, str, str]] = {
 }
 HAND_EDITABLE_POINTS: tuple[str, ...] = tuple(HAND_POINT_MAP)
 
-# Compatibilidad: mapa solo de puntas (clave -> (lado, dedo)).
-FINGER_POINT_MAP: dict[str, tuple[str, str]] = {
-    key: (side, fname) for key, (side, fname, role) in HAND_POINT_MAP.items() if role == "tip"
-}
-FINGER_EDITABLE_POINTS: tuple[str, ...] = tuple(FINGER_POINT_MAP)
 
 # Punto facial opcional (editable en zoom Cara; None guardado = sin boca).
 FACE_POINT_MAP: dict[str, str] = {
@@ -140,9 +135,7 @@ def apply_manual(pose: np.ndarray | None, crop_box: Box, manual: ManualPoints) -
     """Sustituye los puntos detectados por los marcados a mano (los ocultos se descartan)."""
     x, y, w, h = crop_box
     merged = (
-        pose.copy()
-        if pose is not None
-        else np.zeros((POSE_LANDMARK_COUNT, 3), dtype=np.float32)
+        pose.copy() if pose is not None else np.zeros((POSE_LANDMARK_COUNT, 3), dtype=np.float32)
     )
     for name, idx in EDITABLE_POINTS.items():
         point = manual.get(name)
@@ -157,22 +150,29 @@ def apply_manual(pose: np.ndarray | None, crop_box: Box, manual: ManualPoints) -
     return merged
 
 
+def _usable_box(crop_box: Box) -> bool:
+    """Un recorte degenerado (ancho o alto ~0) no permite convertir coordenadas."""
+    return crop_box[2] > 1e-6 and crop_box[3] > 1e-6
+
+
+def _to_crop_uv(point: tuple[float, float], crop_box: Box) -> tuple[float, float]:
+    """Pasa `(x, y)` de la imagen original a `(u, v)` dentro del recorte, acotado a [0, 1]."""
+    x, y, w, h = crop_box
+    return (
+        float(np.clip((point[0] - x) / w, 0.0, 1.0)),
+        float(np.clip((point[1] - y) / h, 0.0, 1.0)),
+    )
+
+
 def hand_guides_in_crop(manual: ManualPoints | None, crop_box: Box) -> ManualHandGuides:
     """Convierte los puntos de manos (base/medio/punta) de la imagen original al recorte frontal."""
     out: ManualHandGuides = {"left": {}, "right": {}}
-    if not manual:
-        return out
-    x, y, w, h = crop_box
-    if w <= 1e-6 or h <= 1e-6:
+    if not manual or not _usable_box(crop_box):
         return out
     for key, (side, fname, role) in HAND_POINT_MAP.items():
         pt = manual.get(key)
         if pt is not None:
-            uv = (
-                float(np.clip((pt[0] - x) / w, 0.0, 1.0)),
-                float(np.clip((pt[1] - y) / h, 0.0, 1.0)),
-            )
-            out[side].setdefault(fname, {})[role] = uv
+            out[side].setdefault(fname, {})[role] = _to_crop_uv(pt, crop_box)
     return out
 
 
@@ -180,33 +180,10 @@ def face_points_in_crop(
     manual: ManualPoints | None, crop_box: Box
 ) -> dict[str, tuple[float, float] | None]:
     """Convierte puntos faciales manuales al recorte frontal (`None` = ausente explícito)."""
-    out: dict[str, tuple[float, float] | None] = {}
-    if not manual:
-        return out
-    x, y, w, h = crop_box
-    if w <= 1e-6 or h <= 1e-6:
-        return out
-    for key, fname in FACE_POINT_MAP.items():
-        if key not in manual:
-            continue
-        pt = manual[key]
-        out[fname] = (
-            None
-            if pt is None
-            else (
-                float(np.clip((pt[0] - x) / w, 0.0, 1.0)),
-                float(np.clip((pt[1] - y) / h, 0.0, 1.0)),
-            )
-        )
-    return out
-
-
-def finger_tips_in_crop(
-    manual: ManualPoints | None, crop_box: Box
-) -> dict[str, dict[str, tuple[float, float]]]:
-    """Convierte las puntas de dedos editadas a mano de la imagen original al recorte frontal."""
-    guides = hand_guides_in_crop(manual, crop_box)
+    if not manual or not _usable_box(crop_box):
+        return {}
     return {
-        side: {fname: roles["tip"] for fname, roles in fingers.items() if "tip" in roles}
-        for side, fingers in guides.items()
+        fname: None if manual[key] is None else _to_crop_uv(manual[key], crop_box)
+        for key, fname in FACE_POINT_MAP.items()
+        if key in manual
     }

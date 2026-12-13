@@ -5,13 +5,13 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 import io
 from pathlib import Path
+
 import numpy as np
 from PIL import Image
 import pygltflib
 
 from curituber.core.math3d import quat_identity
 from curituber.retarget.skeleton import resolve_bone_name
-
 
 _COMPONENT_DTYPE: dict[int, np.dtype] = {
     pygltflib.BYTE: np.dtype(np.int8),
@@ -38,7 +38,8 @@ class FaceRigMeta:
     has_mouth: bool = True
     mouth_uv: tuple[float, float] | None = None
     mouth_radius_uv: tuple[float, float] | None = None
-    # Caja 3D (cx, cy, rx, ry) en metros del espacio de reposo frontal para animación de boca en GPU.
+    # Caja 3D (cx, cy, rx, ry) en metros del espacio de reposo frontal para animación de boca en
+    # GPU.
     mouth_box: tuple[float, float, float, float] | None = None
     chin_y: float = 1.45
     cavity_rgb: tuple[float, float, float] = (0.16, 0.05, 0.06)
@@ -119,7 +120,9 @@ def _read_accessor(gltf: pygltflib.GLTF2, blob: bytes, acc_idx: int) -> np.ndarr
 
     if stride == elem_bytes:
         raw = blob[offset : offset + acc.count * elem_bytes]
-        arr = np.frombuffer(raw, dtype=dtype).reshape((acc.count, n_comp) if n_comp > 1 else (acc.count,))
+        arr = np.frombuffer(raw, dtype=dtype).reshape(
+            (acc.count, n_comp) if n_comp > 1 else (acc.count,)
+        )
     else:
         arr = np.empty((acc.count, n_comp) if n_comp > 1 else (acc.count,), dtype=dtype)
         for i in range(acc.count):
@@ -133,7 +136,9 @@ def _read_accessor(gltf: pygltflib.GLTF2, blob: bytes, acc_idx: int) -> np.ndarr
     return arr.copy()
 
 
-def _extract_texture_rgba(gltf: pygltflib.GLTF2, blob: bytes, mat_idx: int | None) -> tuple[tuple[float, float, float, float], np.ndarray | None]:
+def _extract_texture_rgba(
+    gltf: pygltflib.GLTF2, blob: bytes, mat_idx: int | None
+) -> tuple[tuple[float, float, float, float], np.ndarray | None]:
     if mat_idx is None or mat_idx >= len(gltf.materials):
         return (1.0, 1.0, 1.0, 1.0), None
 

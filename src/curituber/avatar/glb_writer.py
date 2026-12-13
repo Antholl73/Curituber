@@ -46,6 +46,20 @@ def read_glb_info(path: Path) -> dict:
     return info if isinstance(info, dict) else {}
 
 
+def finger_counts_from_info(info: dict) -> tuple[int, int]:
+    """Dedos con cápsula propia por mano `(izq, der)`; `(0, 0)` si el .glb no lo registra."""
+    raw = info.get("fingers")
+    return (int(raw[0]), int(raw[1])) if isinstance(raw, list) and len(raw) == 2 else (0, 0)
+
+
+def has_mouth_from_info(info: dict) -> bool:
+    """Si el avatar tiene boca animable (True en .glb antiguos que aún no lo guardaban)."""
+    raw = info.get("face_features")
+    if not isinstance(raw, dict):
+        return True
+    return bool((raw.get("mouth") or {}).get("present", True))
+
+
 def is_skinned_glb(path: Path) -> bool:
     """Comprueba de forma ligera si un archivo es un .glb válido con al menos un esqueleto."""
     try:

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import time
+
 import numpy as np
 import psutil
 
@@ -61,11 +62,14 @@ def run_tracking_loop(
         mic.start()
 
     try:
-        with WebcamCapture(cam_cfg) as cam, BodyFaceTracker(
-            pose_variant=pose_variant,
-            enable_face=enable_face,
-            hands_mode=hands_mode,
-        ) as tracker:
+        with (
+            WebcamCapture(cam_cfg) as cam,
+            BodyFaceTracker(
+                pose_variant=pose_variant,
+                enable_face=enable_face,
+                hands_mode=hands_mode,
+            ) as tracker,
+        ):
             if not headless:
                 window = GlfwWindow(
                     cam.actual_width,
@@ -114,8 +118,7 @@ def run_tracking_loop(
                     frames += 1
                     track_total_s += t1 - t0
                     rss_mb = proc.memory_info().rss / (1024.0 * 1024.0)
-                    if rss_mb > peak_rss_mb:
-                        peak_rss_mb = rss_mb
+                    peak_rss_mb = max(peak_rss_mb, rss_mb)
 
                     if window is not None and quad is not None:
                         if overlay_buf is None or overlay_buf.shape != rgb.shape:

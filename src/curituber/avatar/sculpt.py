@@ -17,7 +17,7 @@ from curituber.avatar.parts import ARMS, HEAD, L_ARM, L_LEG, R_ARM, R_LEG, TORSO
 from curituber.avatar.surface import inflate
 
 if TYPE_CHECKING:
-    from curituber.avatar.hand_rig import HandFingerMesh
+    from curituber.avatar.finger_capsules import HandFingerMesh
 
 _THICKNESS_M = {HEAD: 0.105, TORSO: 0.110, L_ARM: 0.046, R_ARM: 0.046, L_LEG: 0.062, R_LEG: 0.062}
 

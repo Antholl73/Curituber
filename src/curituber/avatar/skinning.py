@@ -8,8 +8,9 @@ import math
 import numpy as np
 
 from curituber.avatar.landmarks import CharacterLayout
-from curituber.avatar.parts import HEAD, L_ARM, L_LEG, R_ARM, R_LEG
+from curituber.avatar.parts import L_ARM, L_LEG, R_ARM, R_LEG
 from curituber.avatar.rest_skeleton import Joint
+from curituber.core.math3d import smoothstep
 from curituber.retarget.skeleton import CANONICAL_BONES
 
 _BLEND = 0.18  # Semiancho de la mezcla en codos y rodillas, en fracción de hueso
@@ -33,11 +34,6 @@ class _Limb:
     source: tuple[tuple[float, float], ...]  # Articulaciones en la imagen (metros)
     target: tuple[tuple[float, float], ...]  # Articulaciones en pose T
     bones: tuple[str, str, str, str]
-
-
-def _smoothstep(x: np.ndarray, low: float, high: float) -> np.ndarray:
-    t = np.clip((x - low) / max(1e-6, high - low), 0.0, 1.0)
-    return t * t * (3.0 - 2.0 * t)
 
 
 def _influences(bones: tuple[str, ...], weights: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
@@ -99,8 +95,8 @@ def pose_limb(
     a, b, c = (np.asarray(p, dtype=np.float64) for p in limb.source)
     ta, tb, tc = (np.asarray(p, dtype=np.float64) for p in limb.target)
 
-    past_mid = _smoothstep(progress, 1.0 - _BLEND, 1.0 + _BLEND)
-    past_end = _smoothstep(progress, 2.0 - _BLEND, 2.0 + _BLEND)
+    past_mid = smoothstep(progress, 1.0 - _BLEND, 1.0 + _BLEND)
+    past_end = smoothstep(progress, 2.0 - _BLEND, 2.0 + _BLEND)
     weights = np.stack([1.0 - past_mid, past_mid * (1.0 - past_end), past_mid * past_end], axis=1)
     posed = (
         weights[:, :1] * _carry_segment(xy, (a, b), (ta, tb))
@@ -110,7 +106,7 @@ def pose_limb(
 
     # Cuando hay cápsulas individuales de dedos, la palma debe quedar rígida en `Hand`.
     if part in (L_ARM, R_ARM) and not has_finger_capsules:
-        fingers = _smoothstep(progress, _FINGER_START, 2.8) * (reach_m < _FINGER_REACH_M)
+        fingers = smoothstep(progress, _FINGER_START, 2.8) * (reach_m < _FINGER_REACH_M)
     else:
         fingers = np.zeros_like(progress)
     spread = np.column_stack(
@@ -173,7 +169,7 @@ def pronate_arm(
     """Prona antebrazo y mano suavemente alrededor de +X (0° en codo, `angle` en muñeca/mano)."""
     if abs(angle) < 1e-4:
         return positions, normals
-    theta = angle * _smoothstep(progress, 1.0, 2.0)
+    theta = angle * smoothstep(progress, 1.0, 2.0)
     ca = np.cos(theta).astype(np.float32)
     sa = np.sin(theta).astype(np.float32)
 
@@ -233,8 +229,8 @@ def pose_trunk(
     upper = y >= chest
     if np.any(~upper):
         yu = y[~upper]
-        to_spine = _smoothstep(yu, hip_y, spine)
-        to_chest = _smoothstep(yu, spine, chest)
+        to_spine = smoothstep(yu, hip_y, spine)
+        to_chest = smoothstep(yu, spine, chest)
         w_low = np.stack([1.0 - to_spine, to_spine * (1.0 - to_chest), to_chest], axis=1)
         j_low, p_low = _influences(("hips", "spine", "chest"), w_low)
         joints[~upper], packed[~upper] = j_low, p_low
@@ -250,12 +246,13 @@ def pose_trunk(
         head_hi = max(chin_y + min(0.022, 0.35 * neck_span), rest["head"][1] + 0.012)
 
         neck_half = _estimate_neck_half_width(posed, neck_lo, chin_y, sh_half)
-        to_neck_y = _smoothstep(yu, neck_lo, neck_hi)
-        # Debajo del mentón solo gira la columna estrecha del cuello; hombros/trapecios quedan en pecho.
-        in_neck_x = 1.0 - _smoothstep(xu, neck_half * 0.90, neck_half * 1.25 + 0.015)
-        above_chin = _smoothstep(yu, chin_y - 0.008, head_hi)
+        to_neck_y = smoothstep(yu, neck_lo, neck_hi)
+        # Debajo del mentón solo gira la columna estrecha del cuello; hombros/trapecios quedan en
+        # pecho.
+        in_neck_x = 1.0 - smoothstep(xu, neck_half * 0.90, neck_half * 1.25 + 0.015)
+        above_chin = smoothstep(yu, chin_y - 0.008, head_hi)
         to_neck = np.maximum(to_neck_y * in_neck_x, above_chin)
-        to_head = _smoothstep(yu, chin_y - 0.014, head_hi)
+        to_head = smoothstep(yu, chin_y - 0.014, head_hi)
         w_hi = np.stack(
             [1.0 - to_neck, to_neck * (1.0 - to_head), to_neck * to_head],
             axis=1,

@@ -124,7 +124,9 @@ def _run_mediapipe_mouth(
     scale = max(1.0, 256.0 / max(1, min(ch, cw)))
     if scale > 1.05:
         img_in = cv2.resize(
-            crop_rgb, (int(round(cw * scale)), int(round(ch * scale))), interpolation=cv2.INTER_CUBIC
+            crop_rgb,
+            (int(round(cw * scale)), int(round(ch * scale))),
+            interpolation=cv2.INTER_CUBIC,
         )
     else:
         img_in = np.ascontiguousarray(crop_rgb)
@@ -222,7 +224,9 @@ def _verify_mouth_patch(
     score_lum = float(np.clip((lum_range - 15.0) / 45.0, 0.0, 1.0))
     score_edge = float(np.clip((horiz_p90 - 20.0) / 75.0, 0.0, 1.0)) * horiz_bonus
     visual_conf = 0.45 * max(score_col, score_lum) + 0.35 * score_edge + 0.20 * score_col
-    conf = float(np.clip(visual_conf + prior_boost * (0.20 if visual_conf > 0.16 else 0.0), 0.0, 1.0))
+    conf = float(
+        np.clip(visual_conf + prior_boost * (0.20 if visual_conf > 0.16 else 0.0), 0.0, 1.0)
+    )
     return conf >= 0.28, conf, (center_uv[0], refined_v)
 
 
@@ -235,7 +239,9 @@ def _fallback_mouth(
     mouth_ry = max(0.009, 0.11 * head_h)
     has_pose_n = pose_keypoints is not None and float(pose_keypoints[NOSE, 2]) >= MIN_CONFIDENCE
     nose_y = layout.nose_xy[1]
-    mouth_cy = float(np.clip(nose_y + 0.44 * max(0.015, layout.chin_y - nose_y), nose_y, layout.chin_y))
+    mouth_cy = float(
+        np.clip(nose_y + 0.44 * max(0.015, layout.chin_y - nose_y), nose_y, layout.chin_y)
+    )
     mouth_cx = 0.5 * (layout.eye_l_xy[0] + layout.eye_r_xy[0])
     return (mouth_cx, mouth_cy), (mouth_rx, mouth_ry), (0.20 if has_pose_n else 0.0)
 

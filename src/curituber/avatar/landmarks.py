@@ -152,6 +152,20 @@ def _fill_arm(
     return elbow, wrist
 
 
+def _keep_leg_below_hip(
+    hip: Point, knee: Point, ankle: Point, bottom_y: float
+) -> tuple[Point, Point]:
+    """Evita piernas invertidas cuando RTMPose sube una rodilla por encima de la cadera.
+
+    La rodilla se baja a un 45 % del tramo cadera→tobillo y el tobillo, justo bajo la rodilla.
+    """
+    if knee[1] < hip[1] + 0.015:
+        knee = (knee[0], min(bottom_y - 0.02, hip[1] + 0.45 * max(0.03, ankle[1] - hip[1])))
+    if ankle[1] < knee[1] + 0.015:
+        ankle = (ankle[0], min(bottom_y - 0.005, knee[1] + 0.02))
+    return knee, ankle
+
+
 def _shows_legs(alpha: np.ndarray, seen: dict[int, Point], guess: SilhouetteGuess) -> bool:
     if not seen:
         return guess.is_full_body
@@ -194,7 +208,10 @@ def _detect_chin_from_depth(
     if strip.size == 0 or not mask.any():
         return None
     profile = np.array(
-        [float(np.median(strip[i][mask[i]])) if mask[i].any() else np.nan for i in range(len(strip))],
+        [
+            float(np.median(strip[i][mask[i]])) if mask[i].any() else np.nan
+            for i in range(len(strip))
+        ],
         dtype=np.float32,
     )
     valid = np.flatnonzero(np.isfinite(profile))
@@ -242,7 +259,9 @@ def infer_character_layout(
             chin_y = float(np.clip(depth_chin, nose[1] + 0.35 * span_face, sh_y - 0.008))
             neck_y = float(np.clip(chin_y + 0.35 * max(0.0, sh_y - chin_y), chin_y, sh_y))
         elif seen:
-            chin_y = float(np.clip(sh_y - 0.30 * span_face, nose[1] + 0.35 * span_face, sh_y - 0.008))
+            chin_y = float(
+                np.clip(sh_y - 0.30 * span_face, nose[1] + 0.35 * span_face, sh_y - 0.008)
+            )
             neck_y = float(np.clip(sh_y - 0.14 * span_face, chin_y, sh_y))
         else:
             neck_y = float(np.clip(neck_guess, head_top + 0.04, max(head_top + 0.04, sh_y)))
@@ -260,7 +279,7 @@ def infer_character_layout(
             hip_fallback_y = sh_y + 0.65 * (kn_avg - sh_y)
     hip_l = seen.get(LEFT_HIP, (center_x + 0.32 * unit[0], hip_fallback_y))
     hip_r = seen.get(RIGHT_HIP, (center_x - 0.32 * unit[0], hip_fallback_y))
-    hip_x, hip_y = _midpoint(hip_l, hip_r)
+    _, hip_y = _midpoint(hip_l, hip_r)
     hip_y = max(hip_y, sh_y + 0.04)
 
     el_l, wr_l = _fill_arm(seen, sh_l, LEFT_ELBOW, LEFT_WRIST, 1.0, unit)
@@ -271,17 +290,8 @@ def infer_character_layout(
     an_l = seen.get(LEFT_ANKLE, (kn_l[0], hip_y + 0.93 * drop))
     an_r = seen.get(RIGHT_ANKLE, (kn_r[0], hip_y + 0.93 * drop))
     if full:
-        # Evitar inversión de pierna cuando RTMPose coloca una rodilla por encima de la cadera.
-        if kn_l[1] < hip_l[1] + 0.015:
-            kn_l = (kn_l[0], min(guess.bottom_y - 0.02, hip_l[1] + 0.45 * max(0.03, an_l[1] - hip_l[1])))
-        if kn_r[1] < hip_r[1] + 0.015:
-            kn_r = (kn_r[0], min(guess.bottom_y - 0.02, hip_r[1] + 0.45 * max(0.03, an_r[1] - hip_r[1])))
-        if an_l[1] < kn_l[1] + 0.015:
-            an_l = (an_l[0], min(guess.bottom_y - 0.005, kn_l[1] + 0.02))
-        if an_r[1] < kn_r[1] + 0.015:
-            an_r = (an_r[0], min(guess.bottom_y - 0.005, kn_r[1] + 0.02))
-
-    if full:
+        kn_l, an_l = _keep_leg_below_hip(hip_l, kn_l, an_l, guess.bottom_y)
+        kn_r, an_r = _keep_leg_below_hip(hip_r, kn_r, an_r, guess.bottom_y)
         # Altura erguida: aunque en la imagen esté agachado, el avatar se pone de pie.
         thigh = max(_span(hip_l, kn_l, aspect), _span(hip_r, kn_r, aspect))
         shin = max(_span(kn_l, an_l, aspect), _span(kn_r, an_r, aspect))

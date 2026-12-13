@@ -54,3 +54,7 @@ reportMissingTypeStubs = false
 target-version = "py312"
 src = ["src", "tests"]
 line-length = 100
+
+[tool.ruff.lint.isort]
+# Estilo del proyecto: `import x` y `from x import y` se ordenan juntos por nombre de módulo.
+force-sort-within-sections = true

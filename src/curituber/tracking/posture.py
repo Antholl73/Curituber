@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import math
+
 import numpy as np
 
 from curituber.core.topology import (
@@ -113,10 +114,7 @@ def compute_shoulder_ratios(
     visibility: np.ndarray,
 ) -> tuple[float, float] | None:
     """Devuelve distancia vertical normalizada (izq, der) desde la cabeza a cada hombro."""
-    if (
-        float(visibility[LEFT_SHOULDER]) < 0.35
-        or float(visibility[RIGHT_SHOULDER]) < 0.35
-    ):
+    if float(visibility[LEFT_SHOULDER]) < 0.35 or float(visibility[RIGHT_SHOULDER]) < 0.35:
         return None
 
     sh_width = math.hypot(
@@ -192,7 +190,12 @@ class PostureAnalyzer:
         dt = 0.033 if self._last_t is None else max(0.0, min(0.2, timestamp_s - self._last_t))
         self._last_t = float(timestamp_s)
 
-        if not pose_detected or world_landmarks is None or image_landmarks is None or visibility is None:
+        if (
+            not pose_detected
+            or world_landmarks is None
+            or image_landmarks is None
+            or visibility is None
+        ):
             self._mode = PostureMode.NONE
             self._full_streak = 0
             self._miss_streak = 0
@@ -214,10 +217,9 @@ class PostureAnalyzer:
         upper_conf = float(
             0.5 * (float(visibility[LEFT_SHOULDER]) + float(visibility[RIGHT_SHOULDER]))
         )
-        knees_in_frame = (
-            _in_frame(image_landmarks[LEFT_KNEE], self.config.frame_margin_y)
-            and _in_frame(image_landmarks[RIGHT_KNEE], self.config.frame_margin_y)
-        )
+        knees_in_frame = _in_frame(
+            image_landmarks[LEFT_KNEE], self.config.frame_margin_y
+        ) and _in_frame(image_landmarks[RIGHT_KNEE], self.config.frame_margin_y)
         left_ankle_ok = (
             _in_frame(image_landmarks[LEFT_ANKLE], self.config.frame_margin_y)
             and float(visibility[LEFT_ANKLE]) >= self.config.ankle_visibility_threshold
@@ -252,9 +254,7 @@ class PostureAnalyzer:
         else:
             self._full_streak = 0
             self._miss_streak += 1
-            if self._mode == PostureMode.NONE:
-                self._mode = PostureMode.UPPER_BODY
-            elif (
+            if self._mode == PostureMode.NONE or (
                 self._mode == PostureMode.FULL_BODY
                 and self._miss_streak >= self.config.exit_full_body_frames
             ):

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 import math
+
 import numpy as np
 
 from curituber.core.filters import OneEuroFilter
@@ -275,11 +276,15 @@ class HumanoidRetargeter:
         rotations["spine"] = quat_normalize(quat_mul(quat_conj(q_hips_world), spine_world))
         rotations["chest"] = quat_normalize(quat_mul(quat_conj(spine_world), chest_world))
 
-        face_weight = 1.0 if frame.face_detected else float(np.clip(frame.face_pose_confidence, 0.0, 1.0))
+        face_weight = (
+            1.0 if frame.face_detected else float(np.clip(frame.face_pose_confidence, 0.0, 1.0))
+        )
         q_pose_head_rel = quat_identity()
         nose_dir = normalize(world_gl[0] - sh_mid)
         if float(np.linalg.norm(nose_dir)) > 1e-4:
-            head_target = normalize(np.array([nose_dir[0], 0.9, nose_dir[2] * 0.4], dtype=np.float32))
+            head_target = normalize(
+                np.array([nose_dir[0], 0.9, nose_dir[2] * 0.4], dtype=np.float32)
+            )
             q_pose_head_rel, _ = solve_aim_local(chest_world, self._axis_y, head_target)
 
         if face_weight > 0.01:
@@ -346,9 +351,7 @@ class HumanoidRetargeter:
         hand_k = f"{side}Hand"
 
         clav_sign = 1.0 if side == "left" else -1.0
-        clav_rot = quat_from_axis_angle(
-            self._axis_z, clav_sign * math.radians(float(sh_elev_deg))
-        )
+        clav_rot = quat_from_axis_angle(self._axis_z, clav_sign * math.radians(float(sh_elev_deg)))
         rotations[clav_k] = clav_rot
         clav_world = quat_normalize(quat_mul(chest_world, clav_rot))
 
@@ -399,9 +402,7 @@ class HumanoidRetargeter:
                 else ik_l
             )
 
-        idle_upper_dir = quat_rotate_vec(
-            quat_mul(clav_world, idle_arm), self._rest_dirs[upper_k]
-        )
+        idle_upper_dir = quat_rotate_vec(quat_mul(clav_world, idle_arm), self._rest_dirs[upper_k])
         u_dir, mem.upper_dir, mem.upper_ts = self._hold_or_decay_dir(
             raw_u_dir, mem.upper_dir, mem.upper_ts, idle_upper_dir, frame.timestamp_s
         )
@@ -456,7 +457,7 @@ class HumanoidRetargeter:
         together_t: float,
         rotations: dict[str, np.ndarray],
     ) -> None:
-        """Resuelve puño completo, convergencia de dedos y oposición del pulgar sobre su eje real."""
+        """Resuelve puño, convergencia de dedos y oposición del pulgar sobre su eje real."""
         sign_x = 1.0 if side == "left" else -1.0
         sign = -sign_x  # -1 izq, +1 der
         curl_deg = (1.0 - float(openness)) * 70.0
@@ -597,7 +598,8 @@ class HumanoidRetargeter:
 
         ik_l, ik_r = ik_targets["left"], ik_targets["right"]
         if together_t > 0.01 and ik_l is not None and ik_r is not None and not (ik_l[2] or ik_r[2]):
-            # Unificar profundidad y centro lateral dejando una separación de palmas (~5 cm) para no atravesarse.
+            # Unificar profundidad y centro lateral dejando una separación de palmas (~5 cm) para no
+            # atravesarse.
             w_l = 1.0 if frame.left_hand_detected else 0.40
             w_r = 1.0 if frame.right_hand_detected else 0.40
             shared_mid = (w_l * ik_l[0] + w_r * ik_r[0]) / (w_l + w_r)

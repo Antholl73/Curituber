@@ -72,9 +72,11 @@ class AvatarRoster:
 
     @property
     def slots(self) -> list[AvatarSlot]:
+        """Copia de los slots: 0 = maniquí, 1..N = caché, último = .glb externo."""
         return list(self._slots)
 
     def refresh(self) -> None:
+        """Relee el caché y rehace la lista de slots (barato: solo metadatos)."""
         mannequin_path = ensure_default_mannequin(self._cache_dir).resolve()
         slots: list[AvatarSlot] = [
             AvatarSlot(slot=0, label="Maniquí base", path=mannequin_path, is_mannequin=True)
@@ -94,20 +96,24 @@ class AvatarRoster:
         self._slots = slots
 
     def current_index(self) -> int:
+        """Posición del avatar en uso dentro de la lista (0 si no está)."""
         for idx, slot in enumerate(self._slots):
             if slot.path == self.current_path:
                 return idx
         return 0
 
     def current_slot(self) -> AvatarSlot:
+        """Slot del avatar en uso."""
         return self._slots[self.current_index()]
 
     def select_cached_slot(self, slot_num: int) -> AvatarSlot | None:
+        """Slot número `slot_num`, o None si no existe."""
         if 0 <= slot_num < len(self._slots):
             return self._slots[slot_num]
         return None
 
     def step(self, delta: int) -> AvatarSlot | None:
+        """Avatar siguiente (`delta=1`) o anterior (`-1`), dando la vuelta."""
         self.refresh()
         if len(self._slots) <= 1:
             return None
@@ -115,6 +121,7 @@ class AvatarRoster:
         return self._slots[next_idx]
 
     def resolve_target(self, target: str) -> AvatarSlot | None:
+        """Interpreta `curituber switch`: número, next/prev, maniquí, ruta o nombre."""
         self.refresh()
         clean = target.strip()
         if not clean:

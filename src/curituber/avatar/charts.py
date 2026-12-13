@@ -82,7 +82,7 @@ class ChartAtlas:
         return max(1, self._y + self._shelf)
 
     def add(self, piece: np.ndarray) -> tuple[int, int]:
-        """Coloca una pieza (h, w, 4) con 1 px replicado alrededor y devuelve su esquina interior."""
+        """Coloca una pieza (h, w, 4) con 1 px replicado alrededor; devuelve su esquina interior."""
         pad = max(1, _PADDING // 2)
         padded = cv2.copyMakeBorder(piece, pad, pad, pad, pad, cv2.BORDER_REPLICATE)
         ph, pw = padded.shape[:2]

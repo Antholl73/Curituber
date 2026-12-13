@@ -29,8 +29,7 @@ def _cutout_is_poor(alpha: np.ndarray) -> bool:
 def _looks_seated(layout: CharacterLayout) -> bool:
     sides = ((layout.hip_l, layout.kn_l), (layout.hip_r, layout.kn_r))
     return layout.is_full_body and all(
-        (knee[1] - hip[1]) * layout.meter_per_norm_y
-        < _MIN_THIGH_DROP * layout.length_m(hip, knee)
+        (knee[1] - hip[1]) * layout.meter_per_norm_y < _MIN_THIGH_DROP * layout.length_m(hip, knee)
         for hip, knee in sides
     )
 
@@ -47,9 +46,7 @@ def review_views(views: CharacterViews) -> list[str]:
     return notes
 
 
-def review_import(
-    alpha: np.ndarray, layout: CharacterLayout, parts: BodyParts
-) -> tuple[str, ...]:
+def review_import(alpha: np.ndarray, layout: CharacterLayout, parts: BodyParts) -> tuple[str, ...]:
     """Lista de problemas detectados en la imagen, en lenguaje para quien la importa."""
     notes: list[str] = []
     if _cutout_is_poor(alpha):

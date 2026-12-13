@@ -132,9 +132,7 @@ def guess_from_silhouette(alpha: np.ndarray) -> SilhouetteGuess:
 
     widths = np.where(valid, x_max - x_min, 0.0)
     upper_end = top_px + max(1, int(0.60 * (bot_px - top_px)))
-    center_x = float(
-        np.median(0.5 * (x_min[top_px:upper_end] + x_max[top_px:upper_end]))
-    )
+    center_x = float(np.median(0.5 * (x_min[top_px:upper_end] + x_max[top_px:upper_end])))
     leg_split = detect_leg_split(alpha, top_y + 0.62 * fg_h, bot_y - 0.04 * fg_h, center_x)
     slimness = (h / max(1, w)) * (fg_h / max(0.1, float(np.percentile(widths[ys], 90))))
     is_full_body = bool(leg_split or slimness >= 2.25)

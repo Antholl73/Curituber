@@ -31,9 +31,9 @@ from curituber.avatar.matting import (
 from curituber.avatar.onnx_runner import run_once
 from curituber.avatar.parts import L_ARM, R_ARM
 from curituber.avatar.pose_points import (
-    Box,
     CHIN_LANDMARK,
     HAND_POINT_MAP,
+    Box,
     ManualPoints,
     apply_manual,
     to_manual,
@@ -78,7 +78,7 @@ def _fg_aspect(alpha: np.ndarray) -> float:
 
 def _front_face_score(cut: _Cutout) -> float:
     """Puntuación más alta en la vista frontal real (ojos/pico/rostro vs espalda lisa)."""
-    h, w = cut.alpha.shape
+    h = cut.alpha.shape[0]
     upper = cut.alpha[: max(2, int(0.55 * h))] >= 0.35
     rgb_u = cut.rgb[: upper.shape[0]].astype(np.float32)
     if np.any(upper):
@@ -163,11 +163,14 @@ def _classify_sheet_cuts(cuts: list[_Cutout]) -> dict[str, _Cutout]:
             elif asp < 0.78 * front_asp:
                 resolved[i] = "left" if _profile_faces_left(cut) else "right"
 
-        # Si quedaron dos perfiles sin resolver hacia el mismo lado, desempatar por orden o contraste.
+        # Si quedaron dos perfiles sin resolver hacia el mismo lado, desempatar por orden o
+        # contraste.
         side_idxs = [i for i, k in enumerate(resolved) if k in ("left", "right")]
         if len(side_idxs) == 2 and resolved[side_idxs[0]] == resolved[side_idxs[1]]:
             a, b = side_idxs
-            resolved[a], resolved[b] = ("left", "right") if _profile_faces_left(cuts[a]) else ("right", "left")
+            resolved[a], resolved[b] = (
+                ("left", "right") if _profile_faces_left(cuts[a]) else ("right", "left")
+            )
 
     found: dict[str, _Cutout] = {}
     for cut, kind in zip(cuts, resolved):
@@ -191,12 +194,11 @@ class _Reader:
         rows, cols = crop or (slice(0, rgba.shape[0]), slice(0, rgba.shape[1]))
         figure = rgba[rows, cols]
         rgb = figure[:, :, :3]
+        bg = flat_background_color(rgb)  # None si el fondo no es liso
         if not self.force_matting and has_usable_alpha(figure):
             alpha = prune_small_islands(figure[:, :, 3].astype(np.float32) / 255.0)
-            bg = flat_background_color(rgb)
         else:
             alpha = segment_foreground_isnet(rgb, self.isnet_path, prefer_gpu=self.prefer_gpu)
-            bg = flat_background_color(rgb)
             alpha = recover_flat_bg_attached(rgb, alpha, bg)
 
         cut = np.dstack([rgb, np.clip(alpha * 255.0, 0.0, 255.0).astype(np.uint8)])
@@ -220,15 +222,23 @@ class _Reader:
 
     def look_all(self, image_path: Path) -> dict[str, _Cutout]:
         """Figuras por tipo de vista; una imagen normal solo tiene la frontal."""
+        return self.look_sheet(image_path)[0]
+
+    def look_sheet(self, image_path: Path) -> tuple[dict[str, _Cutout], list[_Cutout]]:
+        """Como `look_all`, pero devuelve también cada figura separada de la hoja (si hubo varias).
+
+        Así quien necesite la primera figura de una hoja sin clasificar no repite IS-Net y pose.
+        """
         rgba = load_reference_rgba(image_path, max_dim=MAX_SHEET_DIM)
         crops = find_figures(rgba)
+        cuts: list[_Cutout] = []
         if len(crops) >= 2:
             cuts = [self.look(rgba, crop) for crop in crops]
             found = _classify_sheet_cuts(cuts)
             # Dos frentes idénticos sin espalda/perfiles no son vistas: pueden ser dos personas.
             if "front" in found and len(found) > 1:
-                return found
-        return {"front": self.look(load_reference_rgba(image_path))}
+                return found, cuts
+        return {"front": self.look(load_reference_rgba(image_path))}, cuts
 
 
 def estimate_depth_v2_small(
@@ -241,10 +251,13 @@ def estimate_depth_v2_small(
 ) -> np.ndarray:
     """Ejecuta `depth_anything_v2_vits.onnx` una vez, normaliza en el frente y libera sesión."""
     h, w = rgb.shape[:2]
-    resized = np.asarray(
-        Image.fromarray(rgb).resize((input_size, input_size), Image.Resampling.BILINEAR),
-        dtype=np.float32,
-    ) / 255.0
+    resized = (
+        np.asarray(
+            Image.fromarray(rgb).resize((input_size, input_size), Image.Resampling.BILINEAR),
+            dtype=np.float32,
+        )
+        / 255.0
+    )
     normed = (resized - _IMAGENET_MEAN) / _IMAGENET_STD
     tensor = np.transpose(normed, (2, 0, 1))[None, ...]
 
@@ -358,27 +371,25 @@ def detect_points(
 ) -> ManualPoints:
     """Solo recorte y pose: puntos de partida (cuerpo, cara y dedos) para corregirlos a mano."""
     reader = _Reader(isnet_path, pose_path, prefer_gpu=False)
-    figures = reader.look_all(image_path)
+    figures, sheet_cuts = reader.look_sheet(image_path)
     front_cut = figures["front"]
-    pose = front_cut.pose.copy() if front_cut.pose is not None else None
 
-    # Si es una hoja donde falló reconocer "front", acotar la caja al primer personaje izquierdo.
-    if len(figures) == 1:
-        rgba_sheet = load_reference_rgba(image_path, max_dim=MAX_SHEET_DIM)
-        sheet_crops = find_figures(rgba_sheet)
-        if len(sheet_crops) >= 2:
-            left_cut = reader.look(rgba_sheet, sheet_crops[0])
-            if pose is None or (
-                left_cut.pose is not None
-                and float(left_cut.pose[:, 2].mean()) >= float(pose[:, 2].mean())
-            ):
-                front_cut = left_cut
-                pose = front_cut.pose.copy() if front_cut.pose is not None else None
+    # Hoja cuyas vistas no se pudieron clasificar: si la primera figura (la de la izquierda)
+    # tiene una pose al menos igual de fiable, los puntos se proponen sobre ella.
+    if len(figures) == 1 and sheet_cuts:
+        left_cut = sheet_cuts[0]
+        if front_cut.pose is None or (
+            left_cut.pose is not None
+            and float(left_cut.pose[:, 2].mean()) >= float(front_cut.pose[:, 2].mean())
+        ):
+            front_cut = left_cut
+    pose = front_cut.pose.copy() if front_cut.pose is not None else None
 
     extra_pts: ManualPoints = {}
     if pose is not None:
+        # Cada vista se termina una sola vez (la frontal puede ser la figura elegida arriba).
         views = align_views(
-            {**{k: cut.finished() for k, cut in figures.items()}, "front": front_cut.finished()}
+            {k: (front_cut if k == "front" else cut).finished() for k, cut in figures.items()}
         )
         layout = infer_character_layout(views.front.alpha, pose)
         if views.sides:

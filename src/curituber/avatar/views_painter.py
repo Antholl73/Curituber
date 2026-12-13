@@ -8,7 +8,7 @@ from scipy import ndimage
 
 from curituber.avatar.body_grid import BodyGrid
 from curituber.avatar.charts import Chart, ChartAtlas, unfold
-from curituber.avatar.hand_rig import HandFingerMesh
+from curituber.avatar.finger_capsules import HandFingerMesh
 from curituber.avatar.parts import HEAD, LEGS, TORSO
 from curituber.avatar.sculpt import Sheet
 from curituber.avatar.side_profile import SideProfile
@@ -99,7 +99,8 @@ class ViewsPainter:
         if self._sides and (sheet.part in (HEAD, TORSO) or sheet.part in LEGS):
             color = self._add_sides(color, sheet, chart, turn, soft)
 
-        # La malla 3D ya viene contorneada a la silueta: mantener alpha=255 sella la costura frente/espalda.
+        # La malla 3D ya viene contorneada a la silueta: mantener alpha=255 sella la costura
+        # frente/espalda.
         alpha = np.full(u.shape, 255, dtype=np.uint8)
         x, y = self._charts.add(np.dstack([np.clip(color, 0, 255).astype(np.uint8), alpha]))
         return chart.texel_xy + (x, y)
@@ -110,7 +111,9 @@ class ViewsPainter:
         f_uv = fingers.front_uv.reshape(n_f, n_rings, n_cols, 2)
         dor = fingers.dorsal.reshape(n_f, n_rings, n_cols)
         if self._alignment is not None:
-            b_uv = self._alignment.locate_uv(part, fingers.front_uv).reshape(n_f, n_rings, n_cols, 2)
+            b_uv = self._alignment.locate_uv(part, fingers.front_uv).reshape(
+                n_f, n_rings, n_cols, 2
+            )
         else:
             b_uv = f_uv
 

@@ -9,9 +9,13 @@ import re
 import shutil
 
 from curituber.assets.mannequin import get_cache_dir
-from curituber.avatar.glb_writer import is_skinned_glb, read_glb_info
+from curituber.avatar.glb_writer import (
+    finger_counts_from_info,
+    has_mouth_from_info,
+    is_skinned_glb,
+    read_glb_info,
+)
 from curituber.avatar.pose_points import points_path
-
 
 _HASH_SUFFIX_RE = re.compile(r"_[0-9a-f]{12}$")
 
@@ -59,13 +63,11 @@ def inspect_cached_avatar(path: Path, cache_dir: Path | None = None) -> CachedAv
     info = read_glb_info(path)
     raw_src = info.get("source_image")
     src_path = Path(raw_src) if isinstance(raw_src, str) and raw_src else None
-    has_pts = bool(src_path is not None and src_path.is_file() and points_path(src_path, cache_dir).exists())
+    has_pts = (
+        src_path is not None and src_path.is_file() and points_path(src_path, cache_dir).exists()
+    )
     full_body = info.get("full_body")
     pose_ok = info.get("pose")
-    raw_f = info.get("fingers")
-    fingers = (int(raw_f[0]), int(raw_f[1])) if isinstance(raw_f, list) and len(raw_f) == 2 else (0, 0)
-    raw_face = info.get("face_features")
-    has_mouth = bool((raw_face.get("mouth") or {}).get("present", True)) if isinstance(raw_face, dict) else True
     return CachedAvatar(
         path=path,
         name=_friendly_name(path),
@@ -79,8 +81,8 @@ def inspect_cached_avatar(path: Path, cache_dir: Path | None = None) -> CachedAv
         notes=tuple(str(n) for n in (info.get("notes") or ())),
         source_image=src_path,
         has_manual_points=has_pts,
-        finger_counts=fingers,
-        has_mouth=has_mouth,
+        finger_counts=finger_counts_from_info(info),
+        has_mouth=has_mouth_from_info(info),
     )
 
 

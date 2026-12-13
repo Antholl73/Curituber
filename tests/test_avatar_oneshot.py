@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 from pathlib import Path
+
 import numpy as np
 from PIL import Image, ImageDraw
 import pytest
@@ -11,9 +12,9 @@ import pytest
 from curituber.app.cli import main as cli_main
 from curituber.avatar import build_or_load_avatar, compute_avatar_cache_path
 from curituber.avatar.back_texture import build_dual_texture_atlas
+from curituber.avatar.character import build_rigged_character_mesh
 from curituber.avatar.glb_writer import write_rigged_glb
 from curituber.avatar.landmarks import infer_character_layout
-from curituber.avatar.character import build_rigged_character_mesh
 from curituber.core.math3d import quat_from_axis_angle, quat_identity
 from curituber.core.types import AvatarPose
 from curituber.render.avatar_scene import MAX_JOINTS, SkinnedAvatarRenderer, compute_skin_matrices
@@ -45,11 +46,19 @@ def _paint_test_character(
     torso_bot = 192 * s if full_body else 296 * s
     # Torso + corbata roja al centro
     d.rectangle([118 * s, 110 * s, 202 * s, torso_bot], fill=(60, 120, 195, 255))
-    d.rectangle([153 * s, 114 * s, 167 * s, min(182 * s, torso_bot - 10 * s)], fill=(210, 45, 50, 255))
+    d.rectangle(
+        [153 * s, 114 * s, 167 * s, min(182 * s, torso_bot - 10 * s)], fill=(210, 45, 50, 255)
+    )
 
     # Brazo derecho en imagen (x menor) rosado, brazo izquierdo (x mayor) celeste en pose A
-    d.polygon([(118 * s, 114 * s), (72 * s, 178 * s), (86 * s, 190 * s), (124 * s, 134 * s)], fill=(215, 110, 170, 255))
-    d.polygon([(202 * s, 114 * s), (248 * s, 178 * s), (234 * s, 190 * s), (196 * s, 134 * s)], fill=(65, 195, 225, 255))
+    d.polygon(
+        [(118 * s, 114 * s), (72 * s, 178 * s), (86 * s, 190 * s), (124 * s, 134 * s)],
+        fill=(215, 110, 170, 255),
+    )
+    d.polygon(
+        [(202 * s, 114 * s), (248 * s, 178 * s), (234 * s, 190 * s), (196 * s, 134 * s)],
+        fill=(65, 195, 225, 255),
+    )
 
     if full_body:
         d.rectangle([122 * s, 192 * s, 152 * s, 298 * s], fill=(40, 52, 78, 255))
@@ -121,7 +130,7 @@ def test_rigged_mesh_and_glb_roundtrip_renders_front_and_back_360(tmp_path: Path
 
     try:
         ctx = moderngl.create_standalone_context(backend="egl")
-    except Exception:
+    except Exception:  # noqa: BLE001 - sin contexto EGL la prueba se omite
         pytest.skip("Contexto EGL no disponible para render offscreen")
 
     try:
@@ -164,7 +173,9 @@ def test_oneshot_onnx_pipeline_and_cache_reuse(tmp_path: Path) -> None:
     Image.fromarray(rgba[:, :, :3], mode="RGB").save(img_path)
 
     cache_dir = tmp_path / "cache"
-    expected_path = compute_avatar_cache_path(img_path, cache_dir=cache_dir, grid_height=80, max_tex_dim=320)
+    expected_path = compute_avatar_cache_path(
+        img_path, cache_dir=cache_dir, grid_height=80, max_tex_dim=320
+    )
     res1 = build_or_load_avatar(
         img_path,
         cache_dir=cache_dir,
@@ -196,6 +207,8 @@ def test_oneshot_onnx_pipeline_and_cache_reuse(tmp_path: Path) -> None:
 
     # Subcomando CLI import-avatar
     cli_out = tmp_path / "cli_out.glb"
-    rc = cli_main(["import-avatar", str(img_path), "--out", str(cli_out), "--cpu-only", "--grid-height", "72"])
+    rc = cli_main(
+        ["import-avatar", str(img_path), "--out", str(cli_out), "--cpu-only", "--grid-height", "72"]
+    )
     assert rc == 0
     assert cli_out.exists()

@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import numpy as np
 
-
 FINGER_NAMES: tuple[str, ...] = ("Thumb", "Index", "Middle", "Ring", "Pinky")
 
 CANONICAL_BONES: tuple[str, ...] = (

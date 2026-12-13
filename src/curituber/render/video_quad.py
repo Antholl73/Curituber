@@ -5,7 +5,6 @@ from __future__ import annotations
 import moderngl
 import numpy as np
 
-
 _VERT_SHADER = """
 #version 330 core
 in vec2 in_pos;
@@ -36,10 +35,22 @@ class TexturedQuadRenderer:
         self._prog = ctx.program(vertex_shader=_VERT_SHADER, fragment_shader=_FRAG_SHADER)
         vertices = np.array(
             [
-                -1.0, -1.0, 0.0, 0.0,
-                 1.0, -1.0, 1.0, 0.0,
-                -1.0,  1.0, 0.0, 1.0,
-                 1.0,  1.0, 1.0, 1.0,
+                -1.0,
+                -1.0,
+                0.0,
+                0.0,
+                1.0,
+                -1.0,
+                1.0,
+                0.0,
+                -1.0,
+                1.0,
+                0.0,
+                1.0,
+                1.0,
+                1.0,
+                1.0,
+                1.0,
             ],
             dtype="f4",
         )

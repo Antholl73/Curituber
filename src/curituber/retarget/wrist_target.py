@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+
 import numpy as np
 
 from curituber.core.filters import OneEuroFilter
@@ -17,7 +18,6 @@ from curituber.core.topology import (
 )
 from curituber.core.types import CalibrationState, TrackingFrame
 from curituber.retarget.ik import mp_world_to_gl
-
 
 # Pares rígidos de palma/nudillos (invariantes al abrir o cerrar dedos) para estimar escala Z.
 _PALM_DEPTH_PAIRS: tuple[tuple[int, int], ...] = (
@@ -71,9 +71,13 @@ def _estimate_vertical_face_dy(
             return (sh_y - target_y_2d) * lower_scale
 
         forehead_y = float(frame.face_image[10, 1])
-        has_forehead = float(np.max(np.abs(frame.face_image[10]))) > 1e-4 and (mouth_y - forehead_y) > 0.03
+        has_forehead = (
+            float(np.max(np.abs(frame.face_image[10]))) > 1e-4 and (mouth_y - forehead_y) > 0.03
+        )
         if has_forehead:
-            upper_scale = float(np.clip(0.160 / (mouth_y - forehead_y), 0.40 * x_scale, 1.35 * x_scale))
+            upper_scale = float(
+                np.clip(0.160 / (mouth_y - forehead_y), 0.40 * x_scale, 1.35 * x_scale)
+            )
         else:
             upper_scale = min(lower_scale, 1.05 * x_scale)
         raw_dy = 0.165 + (mouth_y - target_y_2d) * upper_scale
@@ -119,7 +123,10 @@ def _estimate_hand_depth_from_scale(
     sum_w2d = 0.0
     valid_pairs = 0
     for a, b in _PALM_DEPTH_PAIRS:
-        if float(np.max(np.abs(hand_image[a]))) <= 1e-4 or float(np.max(np.abs(hand_image[b]))) <= 1e-4:
+        if (
+            float(np.max(np.abs(hand_image[a]))) <= 1e-4
+            or float(np.max(np.abs(hand_image[b]))) <= 1e-4
+        ):
             continue
         w_dx = float(hand_world[a, 0] - hand_world[b, 0])
         w_dy = float(hand_world[a, 1] - hand_world[b, 1])
@@ -155,7 +162,8 @@ def estimate_hands_together_weight(
 
     pose_vis = frame.pose_visibility
 
-    # Al juntarse, las palmas (nudillo medio) quedan más cerca que las muñecas: se mide igual en ambas.
+    # Al juntarse, las palmas (nudillo medio) quedan más cerca que las muñecas: se mide igual en
+    # ambas.
     use_palms = (
         frame.left_hand_detected
         and frame.right_hand_detected
@@ -191,9 +199,7 @@ def estimate_hands_together_weight(
             return 0.0
 
     aspect = max(0.5, float(frame.image_aspect))
-    gap_norm = math.hypot(
-        float(pt_l[0] - pt_r[0]), float(pt_l[1] - pt_r[1]) / aspect
-    ) / sh_w_img
+    gap_norm = math.hypot(float(pt_l[0] - pt_r[0]), float(pt_l[1] - pt_r[1]) / aspect) / sh_w_img
     # Las manos van por delante de los hombros y la perspectiva agranda su separación (~x1.35):
     # unas palmas en contacto se miden a 0.15-0.24 anchos de hombros y sus muñecas a 0.22-0.32.
     full, none = (0.24, 0.40) if use_palms else (0.32, 0.48)
@@ -241,7 +247,9 @@ def estimate_wrist_target_3d(
         el_offset_x = float(el_pt[0]) - float(sh_mid_2d[0])
         el_dx_norm = abs(el_offset_x) / sh_w_img
         rel_el_y = (float(sh_mid_2d[1]) - float(el_pt[1])) / sh_w_img
-        el_raised_wide = (el_offset_x * clav_sign > 0.0) and el_dx_norm >= 0.45 and rel_el_y >= -0.16
+        el_raised_wide = (
+            (el_offset_x * clav_sign > 0.0) and el_dx_norm >= 0.45 and rel_el_y >= -0.16
+        )
 
     if hand_detected:
         has_palm = float(np.max(np.abs(hand_image[9]))) > 1e-4
@@ -253,9 +261,7 @@ def estimate_wrist_target_3d(
             cross_blend = float(np.clip((0.12 - cross_sign) / 0.22, 0.0, 1.0))
             blend = max(blend, cross_blend)
 
-        scale_res = _estimate_hand_depth_from_scale(
-            frame, cal, hand_image, hand_world, sh_l, sh_r
-        )
+        scale_res = _estimate_hand_depth_from_scale(frame, cal, hand_image, hand_world, sh_l, sh_r)
         if scale_res is not None and rel_y_sh > -0.45:
             z_scale = scale_res[0]
             depth_reach = float(np.clip((z_scale - 0.16) / 0.14, 0.0, 1.0))
@@ -303,9 +309,7 @@ def estimate_wrist_target_3d(
         target_dy = float(np.clip(0.18 + 0.16 * rel_el_y, 0.13, 0.27))
     else:
         raw_dx = (float(target_2d[0]) - float(sh_mid_2d[0])) * x_scale
-        raw_dy = _estimate_vertical_face_dy(
-            frame, sh_mid_2d, float(target_2d[1]), raw_dx, x_scale
-        )
+        raw_dy = _estimate_vertical_face_dy(frame, sh_mid_2d, float(target_2d[1]), raw_dx, x_scale)
         r_scale = scale_res[1] if scale_res is not None else 1.0
         if r_scale > 1.25 and not (frame.hand_over_face or frame.hand_over_mouth):
             parallax_div = 1.0 + 0.45 * (r_scale - 1.25)
@@ -343,20 +347,23 @@ def estimate_wrist_target_3d(
         not hand_detected
         and 0.13 <= target_dy <= 0.34
         and (target_dx * clav_sign) >= -0.045
+        and (el_raised_wide or z_from_pose < 0.06)
     ):
-        if el_raised_wide or z_from_pose < 0.06:
-            wx = float(np.clip(1.0 - max(0.0, abs(target_dx) - 0.11) / 0.13, 0.0, 1.0))
-            wy_low = float(np.clip((target_dy - 0.13) / 0.05, 0.0, 1.0))
-            wy_high = float(np.clip((0.35 - target_dy) / 0.05, 0.0, 1.0))
-            nape_weight = wx * wy_low * wy_high
+        # Mano tras la nuca: peso máximo cerca de la cabeza, que se apaga en los bordes.
+        wx = float(np.clip(1.0 - max(0.0, abs(target_dx) - 0.11) / 0.13, 0.0, 1.0))
+        wy_low = float(np.clip((target_dy - 0.13) / 0.05, 0.0, 1.0))
+        wy_high = float(np.clip((0.35 - target_dy) / 0.05, 0.0, 1.0))
+        nape_weight = wx * wy_low * wy_high
 
     nape_weight *= 1.0 - together_t
 
     if nape_weight > 0.01:
         min_side_x = clav_sign * 0.095
-        if clav_sign > 0.0 and target_dx < min_side_x:
-            target_dx = (1.0 - nape_weight) * target_dx + nape_weight * min_side_x
-        elif clav_sign < 0.0 and target_dx > min_side_x:
+        # La mano en la nuca no debe cruzar al otro lado de la cabeza.
+        crosses_midline = (clav_sign > 0.0 and target_dx < min_side_x) or (
+            clav_sign < 0.0 and target_dx > min_side_x
+        )
+        if crosses_midline:
             target_dx = (1.0 - nape_weight) * target_dx + nape_weight * min_side_x
 
     torso_overlap = float(np.clip(1.0 - max(0.0, abs(target_dx) - 0.11) / 0.08, 0.0, 1.0))

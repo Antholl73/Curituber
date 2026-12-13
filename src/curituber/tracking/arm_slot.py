@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import math
+
 import numpy as np
 
 
@@ -12,7 +13,8 @@ class ArmFusionConfig:
     """Parámetros de la fusión mano -> brazo (tiempos en segundos, distancias en metros)."""
 
     rise_s: float = 0.05
-    # Al perder la mano: soltar enseguida si Pose acertaba; si se equivocaba, conservar la corrección
+    # Al perder la mano: soltar enseguida si Pose acertaba; si se equivocaba, conservar la
+    # corrección
     # mientras la muñeca de Pose no se mueva (brazos cruzados con las manos ocultas).
     release_s: float = 0.04
     fall_s: float = 0.25

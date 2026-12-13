@@ -434,7 +434,11 @@ def test_back_view_without_confident_hips_keeps_feet_at_the_bottom() -> None:
     mesh = avatar[0]
     behind = mesh.normals[:, 2] < -0.85
     hip_y = _layout(_found()["front"]).to_world_xy(0.5, FRONT[LEFT_HIP][1] / H)[1]
-    pelvis = behind & (np.abs(mesh.positions[:, 1] - hip_y) < 0.06) & (np.abs(mesh.positions[:, 0]) < 0.10)
+    pelvis = (
+        behind
+        & (np.abs(mesh.positions[:, 1] - hip_y) < 0.06)
+        & (np.abs(mesh.positions[:, 0]) < 0.10)
+    )
     assert _share(avatar, pelvis, GREEN) > 0.9
     assert _share(avatar, pelvis, YELLOW) == 0.0
 

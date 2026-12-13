@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+
 import numpy as np
 
 from curituber.core.math3d import (
@@ -57,9 +58,7 @@ def solve_limb_chain(
         lower_local = idle_lower_local
         lower_world = quat_normalize(quat_mul(upper_world, lower_local))
     else:
-        lower_local, lower_world = solve_aim_local(
-            upper_world, lower_rest_dir, lower_target_dir
-        )
+        lower_local, lower_world = solve_aim_local(upper_world, lower_rest_dir, lower_target_dir)
 
     return upper_local, lower_local, lower_world
 
@@ -176,7 +175,8 @@ def estimate_finger_poses(hand_world: np.ndarray) -> dict[str, tuple[float, floa
         )
         fdir = normalize(p_pip - p_mcp)
         if has_plane and float(np.linalg.norm(fdir)) > 1e-4:
-            # Flexión MCP en el plano sagital (forward, palm_n): inmune al abanico lateral de la palma.
+            # Flexión MCP en el plano sagital (forward, palm_n): inmune al abanico lateral de la
+            # palma.
             bend_mcp = math.degrees(
                 math.atan2(abs(float(np.dot(fdir, palm_n))), float(np.dot(fdir, forward)))
             )
@@ -253,11 +253,7 @@ def solve_two_bone_ik(
     min_d = abs(upper_len - lower_len) + 0.02
     max_d = upper_len + lower_len - 0.005
     d_clamped = float(np.clip(dist, min_d, max_d))
-    dir_st = (
-        normalize(to_target)
-        if dist > 1e-4
-        else np.array([0.0, 0.0, 1.0], dtype=np.float32)
-    )
+    dir_st = normalize(to_target) if dist > 1e-4 else np.array([0.0, 0.0, 1.0], dtype=np.float32)
 
     cos_alpha = float(
         np.clip(
@@ -276,11 +272,7 @@ def solve_two_bone_ik(
             bend_dir = np.array([0.0, -1.0, 0.0], dtype=np.float32)
     bend_dir = normalize(bend_dir)
 
-    elbow_pos = (
-        shoulder_pos
-        + dir_st * (upper_len * cos_alpha)
-        + bend_dir * (upper_len * sin_alpha)
-    )
+    elbow_pos = shoulder_pos + dir_st * (upper_len * cos_alpha) + bend_dir * (upper_len * sin_alpha)
     target_clamped = shoulder_pos + dir_st * d_clamped
     u_dir = normalize(elbow_pos - shoulder_pos)
     l_dir = normalize(target_clamped - elbow_pos)

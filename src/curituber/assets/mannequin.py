@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
+
 import numpy as np
 import pygltflib
 
@@ -164,7 +165,9 @@ def _populate_mannequin_parts(mb: _MeshBuilder) -> None:
     # Cuello, cabeza, ojos, nariz y mandíbula articulada
     mb.add_box((0.0, 1.46, 0.0), (0.09, 0.09, 0.09), skin_col, "neck")
     mb.add_box((0.0, 1.60, 0.0), (0.20, 0.21, 0.20), skin_col, "head")
-    mb.add_box((0.0, 1.63, -0.105), (0.21, 0.18, 0.04), (0.16, 0.18, 0.24, 1.0), "head")  # nuca/pelo
+    mb.add_box(
+        (0.0, 1.63, -0.105), (0.21, 0.18, 0.04), (0.16, 0.18, 0.24, 1.0), "head"
+    )  # nuca/pelo
     mb.add_box((0.0, 1.58, 0.108), (0.03, 0.04, 0.025), (0.86, 0.70, 0.60, 1.0), "head")  # nariz
     mb.add_box((0.045, 1.62, 0.102), (0.038, 0.032, 0.02), (0.10, 0.12, 0.16, 1.0), "eyeL")
     mb.add_box((-0.045, 1.62, 0.102), (0.038, 0.032, 0.02), (0.10, 0.12, 0.16, 1.0), "eyeR")
@@ -172,7 +175,14 @@ def _populate_mannequin_parts(mb: _MeshBuilder) -> None:
 
     # Brazos y manos en T-pose (izq +X, der -X) con clavícula relajada al nivel del pecho
     for sign, side, col in ((1.0, "left", limb_l), (-1.0, "right", limb_r)):
-        mb.add_box((sign * 0.125, 1.358, 0.0), (0.13, 0.068, 0.11), torso_col, f"{side}Shoulder", "chest", 0.35)
+        mb.add_box(
+            (sign * 0.125, 1.358, 0.0),
+            (0.13, 0.068, 0.11),
+            torso_col,
+            f"{side}Shoulder",
+            "chest",
+            0.35,
+        )
         mb.add_box((sign * 0.31, 1.355, 0.0), (0.24, 0.085, 0.085), col, f"{side}UpperArm")
         mb.add_box((sign * 0.56, 1.355, 0.0), (0.22, 0.075, 0.075), col, f"{side}LowerArm")
         mb.add_box((sign * 0.72, 1.355, 0.0), (0.09, 0.045, 0.085), skin_col, f"{side}Hand")
@@ -259,7 +269,11 @@ def build_mannequin_glb(output_path: Path) -> Path:
         return acc_idx
 
     pos_acc = _append_data(
-        arrays["POSITION"], pygltflib.VEC3, pygltflib.FLOAT, pygltflib.ARRAY_BUFFER, with_minmax=True
+        arrays["POSITION"],
+        pygltflib.VEC3,
+        pygltflib.FLOAT,
+        pygltflib.ARRAY_BUFFER,
+        with_minmax=True,
     )
     nrm_acc = _append_data(
         arrays["NORMAL"], pygltflib.VEC3, pygltflib.FLOAT, pygltflib.ARRAY_BUFFER

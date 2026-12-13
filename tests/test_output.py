@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 import sys
+
 import numpy as np
 import pytest
 
@@ -26,7 +27,9 @@ from curituber.render.glb_loader import load_glb_avatar
 from curituber.retarget.skeleton import CANONICAL_BONES
 
 
-def test_detect_v4l2loopback_ignores_physical_cams_and_prioritizes_curituber(tmp_path: Path) -> None:
+def test_detect_v4l2loopback_ignores_physical_cams_and_prioritizes_curituber(
+    tmp_path: Path,
+) -> None:
     sys_video = tmp_path / "sys_video"
     sys_mod = tmp_path / "v4l2loopback"
     dev_dir = tmp_path / "dev"
@@ -68,7 +71,9 @@ def test_detect_v4l2loopback_ignores_physical_cams_and_prioritizes_curituber(tmp
     assert [label for _, label in st.devices] == ["Curituber", "OBS Virtual Camera"]
 
 
-def test_virtual_cam_sink_sends_frames_and_reports_missing_device(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_virtual_cam_sink_sends_frames_and_reports_missing_device(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     sent: list[np.ndarray] = []
 
     class _FakeCam:
@@ -118,11 +123,12 @@ def test_virtual_cam_sink_sends_frames_and_reports_missing_device(monkeypatch: p
 
 def test_offscreen_frame_reader_renders_chroma_and_reuses_buffers(tmp_path: Path) -> None:
     import moderngl
+
     from curituber.render.avatar_scene import SkinnedAvatarRenderer
 
     try:
         ctx = moderngl.create_standalone_context(backend="egl")
-    except Exception:
+    except Exception:  # noqa: BLE001 - sin contexto EGL la prueba se omite
         pytest.skip("Contexto EGL no disponible para render offscreen")
 
     glb = tmp_path / "mannequin.glb"
@@ -166,7 +172,9 @@ def test_offscreen_frame_reader_renders_chroma_and_reuses_buffers(tmp_path: Path
         reader.begin(VCAM_BG_COLORS["green"])
         renderer.render(pose, aspect=240.0 / 180.0, camera_mode="stream")
         stream_frame = reader.read_rgb()
-        stream_non_green = np.abs(stream_frame.astype(int) - np.array([0, 217, 38])).max(axis=2) > 40
+        stream_non_green = (
+            np.abs(stream_frame.astype(int) - np.array([0, 217, 38])).max(axis=2) > 40
+        )
         assert int(stream_non_green.sum()) > full_px * 1.4
     finally:
         reader.release()
@@ -174,7 +182,9 @@ def test_offscreen_frame_reader_renders_chroma_and_reuses_buffers(tmp_path: Path
         ctx.release()
 
 
-def test_stream_setup_cli_and_niri_snippet_stay_lightweight(capsys: pytest.CaptureFixture[str]) -> None:
+def test_stream_setup_cli_and_niri_snippet_stay_lightweight(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
     rc = cli_main(["stream-setup", "--os", "linux"])
     assert rc == 0
     out = capsys.readouterr().out
@@ -242,6 +252,7 @@ def test_platform_detection_and_cross_platform_virtual_cam(
 
     class _DummyCam:
         device = "OBS Virtual Camera"
+
         def send(self, frame: np.ndarray) -> None: ...
         def close(self) -> None: ...
 
@@ -250,11 +261,15 @@ def test_platform_detection_and_cross_platform_virtual_cam(
         return _DummyCam()
 
     monkeypatch.setattr(vcam_mod.sys, "platform", "win32")
-    with VirtualCamSink(VirtualCamConfig(width=640, height=480, device=None), camera_factory=_factory) as sink:
+    with VirtualCamSink(
+        VirtualCamConfig(width=640, height=480, device=None), camera_factory=_factory
+    ) as sink:
         assert sink.device_name == "OBS Virtual Camera"
     assert "device" not in calls[-1]
 
     monkeypatch.setattr(vcam_mod.sys, "platform", "darwin")
-    with VirtualCamSink(VirtualCamConfig(width=640, height=480, device=None), camera_factory=_factory) as sink:
+    with VirtualCamSink(
+        VirtualCamConfig(width=640, height=480, device=None), camera_factory=_factory
+    ) as sink:
         assert sink.device_name == "OBS Virtual Camera"
     assert "device" not in calls[-1]

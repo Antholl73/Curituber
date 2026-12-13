@@ -20,9 +20,7 @@ _RELIEF_M = 0.02  # Detalle de la cara delantera según la profundidad estimada
 class ViewsShaper:
     """Da a cada parte el grosor que se ve de perfil y la redondea hacia los bordes."""
 
-    def __init__(
-        self, body: BodyGrid, profiles: list[SideProfile], depth: np.ndarray
-    ) -> None:
+    def __init__(self, body: BodyGrid, profiles: list[SideProfile], depth: np.ndarray) -> None:
         gh, gw = body.fg.shape
         self._body = body
         self._depth = cv2.resize(depth.astype(np.float32), (gw, gh), interpolation=cv2.INTER_AREA)

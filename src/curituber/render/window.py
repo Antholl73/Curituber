@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import sys
+from typing import Self
 
 import glfw
 import moderngl
@@ -124,7 +125,7 @@ class GlfwWindow:
         glfw.destroy_window(self._window)
         glfw.terminate()
 
-    def __enter__(self) -> GlfwWindow:
+    def __enter__(self) -> Self:
         return self
 
     def __exit__(self, *_: object) -> None:

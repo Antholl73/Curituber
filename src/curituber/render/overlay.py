@@ -6,8 +6,8 @@ import cv2
 import numpy as np
 
 from curituber.core.topology import (
-    FACE_EYEBROW_CONNECTIONS,
     FACE_EYE_CONNECTIONS,
+    FACE_EYEBROW_CONNECTIONS,
     FACE_IRIS_CONNECTIONS,
     FACE_LIPS_CONNECTIONS,
     FACE_OVAL_CONNECTIONS,
@@ -52,7 +52,9 @@ def _draw_hand_skeleton(
 
 def _draw_face_contours(canvas_rgb: np.ndarray, face_image: np.ndarray) -> None:
     _draw_connections(canvas_rgb, face_image, FACE_OVAL_CONNECTIONS, (95, 135, 145), thickness=1)
-    _draw_connections(canvas_rgb, face_image, FACE_EYEBROW_CONNECTIONS, (120, 230, 255), thickness=1)
+    _draw_connections(
+        canvas_rgb, face_image, FACE_EYEBROW_CONNECTIONS, (120, 230, 255), thickness=1
+    )
     _draw_connections(canvas_rgb, face_image, FACE_EYE_CONNECTIONS, (110, 195, 255), thickness=1)
     _draw_connections(canvas_rgb, face_image, FACE_IRIS_CONNECTIONS, (255, 235, 80), thickness=1)
     _draw_connections(canvas_rgb, face_image, FACE_LIPS_CONNECTIONS, (255, 130, 140), thickness=2)
@@ -124,7 +126,9 @@ def _draw_hud(
     hip_dx = frame.posture.hip_center_xy[0] - calibration.hip_offset_x
 
     cv2.rectangle(canvas_rgb, (8, 8), (485, 220), (15, 18, 24), -1)
-    cv2.putText(canvas_rgb, mode_label, (16, 30), cv2.FONT_HERSHEY_SIMPLEX, 0.52, mode_color, 1, cv2.LINE_AA)
+    cv2.putText(
+        canvas_rgb, mode_label, (16, 30), cv2.FONT_HERSHEY_SIMPLEX, 0.52, mode_color, 1, cv2.LINE_AA
+    )
     cv2.putText(
         canvas_rgb,
         f"FPS: {fps:5.1f} | RAM: {rss_mb:5.1f} MB | TorsoYaw: {torso_yaw:+5.1f} deg",
@@ -137,7 +141,8 @@ def _draw_hud(
     )
     cv2.putText(
         canvas_rgb,
-        f"Cadera: Sway={frame.posture.hip_sway:+.2f} dX={hip_dx:+.2f} Roll={frame.posture.hip_roll_deg:+4.0f} Twist={frame.posture.torso_twist_deg:+4.0f}",
+        f"Cadera: Sway={frame.posture.hip_sway:+.2f} dX={hip_dx:+.2f} "
+        f"Roll={frame.posture.hip_roll_deg:+4.0f} Twist={frame.posture.torso_twist_deg:+4.0f}",
         (16, 78),
         cv2.FONT_HERSHEY_SIMPLEX,
         0.45,
@@ -147,7 +152,8 @@ def _draw_hud(
     )
     cv2.putText(
         canvas_rgb,
-        f"Hombros: IZQ={frame.posture.left_shoulder_elev_deg:+4.0f} DER={frame.posture.right_shoulder_elev_deg:+4.0f}",
+        f"Hombros: IZQ={frame.posture.left_shoulder_elev_deg:+4.0f} "
+        f"DER={frame.posture.right_shoulder_elev_deg:+4.0f}",
         (16, 100),
         cv2.FONT_HERSHEY_SIMPLEX,
         0.45,
@@ -159,7 +165,8 @@ def _draw_hud(
     rh_txt = f"{frame.right_hand_openness:.1f}" if frame.right_hand_detected else "--"
     cv2.putText(
         canvas_rgb,
-        f"Manos: IZQ[{lh_txt}] DER[{rh_txt}] | Cabeza P/Y/R: {head_angles[0]:+4.0f}/{head_angles[1]:+4.0f}/{head_angles[2]:+4.0f}",
+        f"Manos: IZQ[{lh_txt}] DER[{rh_txt}] | Cabeza P/Y/R: "
+        f"{head_angles[0]:+4.0f}/{head_angles[1]:+4.0f}/{head_angles[2]:+4.0f}",
         (16, 122),
         cv2.FONT_HERSHEY_SIMPLEX,
         0.45,
@@ -173,10 +180,13 @@ def _draw_hud(
     funnel = bs.get("mouthFunnel", 0.0)
     pucker = bs.get("mouthPucker", 0.0)
     mic_str = f"{frame.mic_mouth_open:.2f}" if mic_active else "OFF"
-    occ_tag = " [MIC-ONLY]" if frame.hand_over_mouth else (" [HOLD]" if frame.hand_over_face else "")
+    occ_tag = (
+        " [MIC-ONLY]" if frame.hand_over_mouth else (" [HOLD]" if frame.hand_over_face else "")
+    )
     cv2.putText(
         canvas_rgb,
-        f"Boca: Vis={vis_jaw:.2f} Mic={mic_str} Efec={frame.mouth_open_effective:.2f} O={funnel:.2f} U={pucker:.2f}{occ_tag}",
+        f"Boca: Vis={vis_jaw:.2f} Mic={mic_str} Efec={frame.mouth_open_effective:.2f} "
+        f"O={funnel:.2f} U={pucker:.2f}{occ_tag}",
         (16, 146),
         cv2.FONT_HERSHEY_SIMPLEX,
         0.44,

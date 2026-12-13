@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass
 import sys
-from typing import TYPE_CHECKING, Protocol
+from typing import TYPE_CHECKING, Protocol, Self
 
 import numpy as np
 
@@ -23,6 +23,8 @@ VCAM_BG_ORDER: tuple[str, ...] = ("green", "dark", "blue")
 
 
 class _CameraHandle(Protocol):
+    """Lo que se usa de `pyvirtualcam.Camera` (permite simularla en pruebas)."""
+
     @property
     def device(self) -> str: ...
     def send(self, frame: np.ndarray) -> None: ...
@@ -56,6 +58,7 @@ class OffscreenFrameReader:
         self._rgb_out = np.empty((self.height, self.width, 3), dtype=np.uint8)
 
     def begin(self, clear_rgba: tuple[float, float, float, float]) -> None:
+        """Activa el FBO y lo limpia con el color de fondo de la cámara virtual."""
         self.fbo.use()
         self._ctx.viewport = (0, 0, self.width, self.height)
         self._ctx.clear(*clear_rgba)
@@ -67,6 +70,7 @@ class OffscreenFrameReader:
         return self._rgb_out
 
     def release(self) -> None:
+        """Libera el FBO de la GPU."""
         self.fbo.release()
 
 
@@ -89,7 +93,7 @@ class VirtualCamSink:
         self.frames_sent: int = 0
 
     def open(self) -> str:
-        """Abre la cámara virtual del sistema (v4l2loopback en Linux, OBS Virtual Camera en Win/macOS)."""
+        """Abre la cámara virtual: v4l2loopback en Linux, OBS Virtual Camera en Windows/macOS."""
         is_linux = sys.platform.startswith("linux")
         target_dev = self.config.device
         if target_dev is None and is_linux:
@@ -124,9 +128,7 @@ class VirtualCamSink:
             if is_linux:
                 hint = f"Verifica que v4l2loopback esté cargado con:\n  {V4L2_MODPROBE_CMD}"
             else:
-                hint = (
-                    "Instala OBS Studio (incluye OBS Virtual Camera) y vuelve a intentarlo."
-                )
+                hint = "Instala OBS Studio (incluye OBS Virtual Camera) y vuelve a intentarlo."
             raise RuntimeError(
                 f"No se pudo abrir la cámara virtual ({target_dev or 'auto'}): {exc}\n{hint}"
             ) from exc
@@ -136,17 +138,19 @@ class VirtualCamSink:
         return self.device_name
 
     def send_rgb(self, rgb: np.ndarray) -> None:
+        """Envía un frame RGB `(alto, ancho, 3)` uint8 a la cámara virtual."""
         if self._cam is None:
             raise RuntimeError("VirtualCamSink no está abierto (llama a open() primero).")
         self._cam.send(rgb)
         self.frames_sent += 1
 
     def close(self) -> None:
+        """Cierra la cámara virtual (se puede llamar varias veces)."""
         if self._cam is not None:
             self._cam.close()
             self._cam = None
 
-    def __enter__(self) -> VirtualCamSink:
+    def __enter__(self) -> Self:
         self.open()
         return self
 

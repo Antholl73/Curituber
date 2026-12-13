@@ -9,7 +9,7 @@ DEFAULT_VCAM_LABEL = "Curituber"
 DEFAULT_VCAM_NR = 10
 
 V4L2_MODPROBE_CMD = (
-    f'sudo modprobe v4l2loopback devices=1 video_nr={DEFAULT_VCAM_NR} '
+    f"sudo modprobe v4l2loopback devices=1 video_nr={DEFAULT_VCAM_NR} "
     f'card_label="{DEFAULT_VCAM_LABEL}" exclusive_caps=1 max_buffers=2'
 )
 
@@ -67,6 +67,7 @@ def _is_virtual_v4l2_entry(entry: Path) -> bool:
 
 
 def _priority_key(item: tuple[str, str]) -> tuple[int, str]:
+    """Orden de preferencia: la cámara 'Curituber', luego otras virtuales u OBS."""
     dev_path, label = item
     low = label.lower()
     if "curituber" in low:

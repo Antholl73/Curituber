@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from types import SimpleNamespace
+
 import numpy as np
 import pytest
 
@@ -21,7 +22,6 @@ from curituber.retarget.smoothing import PoseTransitionSmoother
 from curituber.tracking.hands import HandsOutput, HandTracker, _HandSlot
 from curituber.tracking.joined_hands import JoinedHands, JoinMode, match_wrists
 from curituber.tracking.wrist_guard import PoseWristGuard
-
 
 FPS = 30.0
 ASPECT = 4.0 / 3.0

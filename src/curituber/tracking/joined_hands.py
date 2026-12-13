@@ -11,7 +11,6 @@ from dataclasses import dataclass
 from enum import Enum, auto
 import math
 
-
 Point = tuple[float, float]
 
 
@@ -107,9 +106,7 @@ class JoinedHands:
             return JoinMode.NORMAL
         self.joined = True
 
-        if hand_gap is not None and (
-            pose_gap is None or hand_gap >= cfg.merged_ratio * pose_gap
-        ):
+        if hand_gap is not None and (pose_gap is None or hand_gap >= cfg.merged_ratio * pose_gap):
             self._mirror = False
             self._turn_start = None
             return JoinMode.NORMAL

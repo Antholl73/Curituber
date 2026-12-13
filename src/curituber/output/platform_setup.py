@@ -55,6 +55,7 @@ class StreamingGuide:
 
 
 def _read_os_release(path: Path) -> dict[str, str]:
+    """Lee `/etc/os-release` como diccionario (vacío si no existe)."""
     info: dict[str, str] = {}
     if not path.is_file():
         return info
@@ -70,6 +71,7 @@ def _read_os_release(path: Path) -> dict[str, str]:
 
 
 def _distro_family(distro_id: str, id_like: str) -> str:
+    """Familia de la distro (arch, debian, fedora) para el comando de instalación."""
     tokens = f"{distro_id} {id_like}".lower().split()
     if any(t in ("arch", "cachyos", "endeavouros", "manjaro", "garuda") for t in tokens):
         return "arch"
@@ -100,7 +102,10 @@ def detect_platform(
     pretty = rel.get("NAME") or rel.get("PRETTY_NAME") or "Linux"
     family = _distro_family(distro_id, rel.get("ID_LIKE", ""))
 
-    is_wayland = bool(environ.get("WAYLAND_DISPLAY")) or environ.get("XDG_SESSION_TYPE", "").lower() == "wayland"
+    is_wayland = (
+        bool(environ.get("WAYLAND_DISPLAY"))
+        or environ.get("XDG_SESSION_TYPE", "").lower() == "wayland"
+    )
     disp = "wayland" if is_wayland else "x11"
     raw_desk = (environ.get("XDG_CURRENT_DESKTOP") or environ.get("DESKTOP_SESSION") or "").lower()
     if environ.get("NIRI_SOCKET") or "niri" in raw_desk:
@@ -153,8 +158,14 @@ def build_streaming_guide(
                 "3) Marca 'Permitir transparencia' en las propiedades de la captura.",
             ),
             copy_actions=(
-                ("Comando CLI (Windows + cámara virtual)", "curituber avatar --virtual-cam --framing stream --vcam-bg green"),
-                ("Comando CLI (Windows + OBS transparente)", "curituber avatar --bg transparent --borderless --framing stream"),
+                (
+                    "Comando CLI (Windows + cámara virtual)",
+                    "curituber avatar --virtual-cam --framing stream --vcam-bg green",
+                ),
+                (
+                    "Comando CLI (Windows + OBS transparente)",
+                    "curituber avatar --bg transparent --borderless --framing stream",
+                ),
             ),
         )
 
@@ -176,8 +187,14 @@ def build_streaming_guide(
                 "2) En OBS agrega 'Captura de pantalla de macOS' → método 'Captura de ventana' → 'Curituber'.",
             ),
             copy_actions=(
-                ("Comando CLI (macOS + cámara virtual)", "curituber avatar --virtual-cam --framing stream --vcam-bg green"),
-                ("Comando CLI (macOS + OBS transparente)", "curituber avatar --bg transparent --borderless --framing stream"),
+                (
+                    "Comando CLI (macOS + cámara virtual)",
+                    "curituber avatar --virtual-cam --framing stream --vcam-bg green",
+                ),
+                (
+                    "Comando CLI (macOS + OBS transparente)",
+                    "curituber avatar --bg transparent --borderless --framing stream",
+                ),
             ),
         )
 

@@ -44,12 +44,15 @@ def _model_paths(keys: list[str], models_dir: Path | None, auto_download: bool) 
     return {k: folder / MODEL_SPECS[k].filename for k in keys}
 
 
+_NO_MOUTH_NOTE = (
+    "No se detectó boca en la referencia: no se animará "
+    "(puedes marcarla en el editor con [M] → Cara)."
+)
+
+
 def _face_notes(face: DetectedFaceFeatures) -> list[str]:
-    if not face.has_mouth:
-        return [
-            "No se detectó boca en la referencia: no se animará (puedes marcarla en el editor con [M] → Cara)."
-        ]
-    return []
+    """Avisos del rostro que se guardan en el .glb y se muestran al importar."""
+    return [] if face.has_mouth else [_NO_MOUTH_NOTE]
 
 
 def find_points(image: Path, *, models_dir: Path | None = None) -> ManualPoints:

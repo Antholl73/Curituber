@@ -3,10 +3,10 @@
 from __future__ import annotations
 
 import math
+
 import numpy as np
 
 from curituber.core.topology import LEFT_ELBOW, LEFT_WRIST, RIGHT_ELBOW, RIGHT_WRIST
-
 
 _WRISTS = (LEFT_WRIST, RIGHT_WRIST)
 _ELBOWS = (LEFT_ELBOW, RIGHT_ELBOW)

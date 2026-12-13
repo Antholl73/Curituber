@@ -12,7 +12,7 @@ import numpy as np
 from PIL import Image
 import pytest
 
-from curituber.app.points_editor import PointsModel
+from curituber.app.points_model import PointsModel
 from curituber.assets.models import ModelSpec, fetch_model
 from curituber.avatar import (
     compute_avatar_cache_path,
@@ -199,7 +199,7 @@ def test_editor_drags_one_point_and_right_click_hides_it() -> None:
 
 
 def test_editor_hand_zoom_mode_edits_and_persists_finger_tips(tmp_path: Path) -> None:
-    from curituber.avatar.pose_points import finger_tips_in_crop, hand_guides_in_crop
+    from curituber.avatar.pose_points import hand_guides_in_crop
 
     pts = to_manual(_keypoints(), (0.0, 0.0, 1.0, 1.0))
     pts["indice izq"] = (0.82, 0.62)
@@ -213,7 +213,7 @@ def test_editor_hand_zoom_mode_edits_and_persists_finger_tips(tmp_path: Path) ->
     assert model.cycle_mode() == "left_hand"
     # Muñeca + 11 puntos de dedos (base+punta en 4 dedos y base+medio+punta en pulgar).
     assert len(model.active_points()) == 12
-    vx, vy, vw, vh = model.viewport(1.0)
+    _, _, vw, vh = model.viewport(1.0)
     assert vw < 0.6 and vh < 0.6  # Vista con zoom real sobre la mano izquierda
     model.update(0.82, 0.62, left=True, right=False, pick_radius=0.04)
     model.update(0.85, 0.66, left=True, right=False, pick_radius=0.04)
@@ -232,9 +232,8 @@ def test_editor_hand_zoom_mode_edits_and_persists_finger_tips(tmp_path: Path) ->
     assert reloaded["indice izq"] == pytest.approx((0.85, 0.66))
     assert reloaded["base indice izq"] == pytest.approx((0.78, 0.59))
     assert reloaded["medio pulgar izq"] == pytest.approx((0.79, 0.52))
-    in_crop = finger_tips_in_crop(reloaded, (0.25, 0.0, 0.50, 1.0))
-    assert in_crop["left"]["Index"] == pytest.approx((1.0, 0.66))
     guides = hand_guides_in_crop(reloaded, (0.25, 0.0, 0.50, 1.0))
+    assert guides["left"]["Index"]["tip"] == pytest.approx((1.0, 0.66))
     assert set(guides["left"]["Thumb"]) == {"base", "mid", "tip"}
     assert set(guides["left"]["Index"]) == {"base", "tip"}
 
@@ -265,10 +264,36 @@ def test_editor_locked_zoom_sheet_anchoring_and_precision_controls() -> None:
 
     # Activar y arrastrar la punta del índice con offset suave (`keep_offset=True`): la cámara no se mueve.
     ix, iy = model.position["indice izq"]
-    model.update(ix + 0.005, iy + 0.005, left=True, right=False, pick_radius=26.0, scale_xy=(1200.0, 1200.0), keep_offset=True)
-    assert model.position["indice izq"] == pytest.approx((ix, iy), abs=1e-6)  # No salta al hacer clic
-    model.update(ix + 0.025, iy + 0.015, left=True, right=False, pick_radius=26.0, scale_xy=(1200.0, 1200.0), keep_offset=True)
-    model.update(ix + 0.025, iy + 0.015, left=False, right=False, pick_radius=26.0, scale_xy=(1200.0, 1200.0), keep_offset=True)
+    model.update(
+        ix + 0.005,
+        iy + 0.005,
+        left=True,
+        right=False,
+        pick_radius=26.0,
+        scale_xy=(1200.0, 1200.0),
+        keep_offset=True,
+    )
+    assert model.position["indice izq"] == pytest.approx(
+        (ix, iy), abs=1e-6
+    )  # No salta al hacer clic
+    model.update(
+        ix + 0.025,
+        iy + 0.015,
+        left=True,
+        right=False,
+        pick_radius=26.0,
+        scale_xy=(1200.0, 1200.0),
+        keep_offset=True,
+    )
+    model.update(
+        ix + 0.025,
+        iy + 0.015,
+        left=False,
+        right=False,
+        pick_radius=26.0,
+        scale_xy=(1200.0, 1200.0),
+        keep_offset=True,
+    )
     assert model.position["indice izq"] == pytest.approx((ix + 0.02, iy + 0.01), abs=1e-5)
     assert model.viewport(16.0 / 9.0) == locked_box
 
@@ -361,5 +386,5 @@ def test_live_mode_does_not_load_the_import_machinery() -> None:
         "bad = {'onnxruntime', 'scipy.sparse.csgraph', 'curituber.avatar.builder'};"
         "sys.exit(', '.join(bad & set(sys.modules)) or 0)"
     )
-    done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
+    done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=False)
     assert done.returncode == 0, done.stderr

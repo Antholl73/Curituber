@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
-from types import SimpleNamespace
 import math
+from pathlib import Path
+from types import SimpleNamespace
+
 import numpy as np
+import pytest
 
 from curituber.assets.models import MODEL_SPECS, get_models_dir
 from curituber.capture.camera import CameraConfig, WebcamCapture, _decode_bgr_rgb
@@ -195,7 +198,11 @@ def test_hand_hold_and_clap_continuity() -> None:
 
 def test_camera_decode_and_async_reader(monkeypatch) -> None:
     src = np.zeros((16, 24, 3), dtype=np.uint8)
-    src[0, 0] = [10, 20, 200]  # BGR -> en espejo queda en esquina superior derecha RGB=[200, 20, 10]
+    src[0, 0] = [
+        10,
+        20,
+        200,
+    ]  # BGR -> en espejo queda en esquina superior derecha RGB=[200, 20, 10]
     bgr, buf_bgr, buf_rgb = _decode_bgr_rgb(src, mirror=True, bgr_buf=None, rgb_buf=None)
     assert bgr is buf_bgr
     assert tuple(buf_rgb[0, -1]) == (200, 20, 10)
@@ -231,7 +238,9 @@ def test_camera_decode_and_async_reader(monkeypatch) -> None:
     import curituber.capture.camera as cam_mod
 
     monkeypatch.setattr(cam_mod.cv2, "VideoCapture", lambda *args, **kwargs: _FakeCap(3))
-    with WebcamCapture(CameraConfig(width=24, height=16, lock_framerate=False, async_capture=True)) as cam:
+    with WebcamCapture(
+        CameraConfig(width=24, height=16, lock_framerate=False, async_capture=True)
+    ) as cam:
         pair = cam.read_rgb()
         assert pair is not None
         assert pair[1].shape == (16, 24, 3)
@@ -275,14 +284,25 @@ def test_discover_physical_cameras_skips_virtual_and_auto_falls_back(
     class _OnlyOneCap:
         def __init__(self, dev: int | str, *_a: object) -> None:
             self._ok = dev == 1
+
         def isOpened(self) -> bool:
             return self._ok
+
         def set(self, *_a: object) -> bool:
             return True
+
         def get(self, prop: int) -> float:
-            return 640.0 if prop == cam_mod.cv2.CAP_PROP_FRAME_WIDTH else 480.0 if prop == cam_mod.cv2.CAP_PROP_FRAME_HEIGHT else 30.0
+            return (
+                640.0
+                if prop == cam_mod.cv2.CAP_PROP_FRAME_WIDTH
+                else 480.0
+                if prop == cam_mod.cv2.CAP_PROP_FRAME_HEIGHT
+                else 30.0
+            )
+
         def read(self):
             return True, np.zeros((16, 24, 3), dtype=np.uint8)
+
         def release(self) -> None:
             pass
 
@@ -316,7 +336,9 @@ def test_hand_crossing_anatomy_velocity_and_optimal_2x2() -> None:
     crossed_res = SimpleNamespace(
         hand_landmarks=[
             _make_hand_lms(0.56, 0.50, 0.64, 0.44),  # Viene del codo derecho (0.28 -> 0.56 -> 0.64)
-            _make_hand_lms(0.44, 0.50, 0.36, 0.44),  # Viene del codo izquierdo (0.72 -> 0.44 -> 0.36)
+            _make_hand_lms(
+                0.44, 0.50, 0.36, 0.44
+            ),  # Viene del codo izquierdo (0.72 -> 0.44 -> 0.36)
         ],
         handedness=[
             [SimpleNamespace(category_name="Left", score=0.52)],  # Etiqueta ruidosa/invertida
@@ -577,5 +599,3 @@ def test_joined_prayer_hands_rescue_single_detection_and_release() -> None:
         assert out_sep.right_detected is False
     finally:
         tracker.close()
-
-

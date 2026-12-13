@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 import math
-import numpy as np
 
+import numpy as np
 
 # Corte de la velocidad estimada para extremidades. Con 1 Hz, un vaivén rápido (aplaudir, saludar)
 # promedia casi cero y el filtro nunca se abre; con 5 Hz sí distingue moverse de temblar.

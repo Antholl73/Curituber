@@ -138,7 +138,7 @@ def test_swap_avatar_renderer_headless_egl_renders_after_swap(tmp_path: Path) ->
 
     try:
         ctx = moderngl.create_standalone_context(backend="egl")
-    except Exception:
+    except Exception:  # noqa: BLE001 - sin contexto EGL la prueba se omite
         pytest.skip("Contexto EGL headless no disponible en este entorno")
 
     glb_a = tmp_path / "a.glb"

@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 from pathlib import Path
+
 import numpy as np
 from PIL import Image
 import pytest
 
-from curituber.app import menu as menu_mod
+from curituber.app import menu_avatars, menu_setup
 from curituber.app.menu import TerminalMenu, clean_user_path
 from curituber.assets.mannequin import build_mannequin_glb
 from curituber.avatar.catalog import (
@@ -27,7 +28,9 @@ from curituber.core.types import RunStats
 from curituber.retarget.skeleton import CANONICAL_BONES
 
 
-def _write_dummy_avatar(glb_path: Path, *, source_image: Path | None = None, views: int = 1) -> Path:
+def _write_dummy_avatar(
+    glb_path: Path, *, source_image: Path | None = None, views: int = 1
+) -> Path:
     mesh = RiggedCharacterMesh(
         positions=np.array([[0.0, 1.0, 0.0], [0.1, 1.0, 0.0], [0.0, 1.1, 0.0]], dtype=np.float32),
         normals=np.array([[0.0, 0.0, 1.0]] * 3, dtype=np.float32),
@@ -97,7 +100,9 @@ def test_catalog_reads_imports_and_cleans_cached_avatars(tmp_path: Path) -> None
     assert n_av == 2 and total_mb > 0.0 and n_pts == 1
 
     assert delete_cached_avatar(cached_glb, delete_points=True, cache_dir=cache_dir) is True
-    assert delete_manual_points(src_img, cache_dir=cache_dir) is False  # Ya se borró junto al avatar
+    assert (
+        delete_manual_points(src_img, cache_dir=cache_dir) is False
+    )  # Ya se borró junto al avatar
     assert clear_avatar_cache(cache_dir) == 1
     assert list_cached_avatars(cache_dir) == []
 
@@ -131,12 +136,23 @@ def test_terminal_menu_import_edit_delete_configure_and_run(
 
     def fake_run_avatar(**kwargs: object) -> RunStats:
         launched.append(dict(kwargs))
-        return RunStats(frames=30, elapsed_s=1.0, avg_fps=30.0, avg_track_ms=12.0, peak_rss_mb=320.0, final_rss_mb=315.0)
+        return RunStats(
+            frames=30,
+            elapsed_s=1.0,
+            avg_fps=30.0,
+            avg_track_ms=12.0,
+            peak_rss_mb=320.0,
+            final_rss_mb=315.0,
+        )
 
-    monkeypatch.setattr(menu_mod, "build_or_load_avatar", fake_build)
+    monkeypatch.setattr(menu_avatars, "build_or_load_avatar", fake_build)
     monkeypatch.setattr("curituber.app.avatar_runner.run_avatar_loop", fake_run_avatar)
-    monkeypatch.setattr(menu_mod, "propose_points", lambda *a, **k: dict.fromkeys(EDITABLE_POINTS, (0.5, 0.5)))
-    monkeypatch.setattr("curituber.app.points_editor.edit_points", lambda img, pts: {**pts, "nariz": (0.5, 0.2)})
+    monkeypatch.setattr(
+        menu_avatars, "propose_points", lambda *a, **k: dict.fromkeys(EDITABLE_POINTS, (0.5, 0.5))
+    )
+    monkeypatch.setattr(
+        "curituber.app.points_editor.edit_points", lambda img, pts: {**pts, "nariz": (0.5, 0.2)}
+    )
 
     # Secuencia en el menú reorganizado:
     # - Opción 2 (Mis avatares) -> #1 (old_glb) -> [3] editar puntos -> reconstruir [s] -> eliminar old_glb [s] -> [0] volver
@@ -144,13 +160,28 @@ def test_terminal_menu_import_edit_delete_configure_and_run(
     # - Opción 1 (Iniciar avatar en vivo con el modelo activo new_glb)
     # - Opción 2 (Mis avatares) -> #1 (new_glb) -> [6] eliminar -> [s] confirmar -> [n] no borrar puntos -> [0] volver
     # - Opción 0 (salir)
-    answers = iter([
-        "2", "1", "3", "s", "s", "0",
-        "5", "2", "3", "",
-        "1",
-        "2", "1", "6", "s", "n", "0",
-        "0",
-    ])
+    answers = iter(
+        [
+            "2",
+            "1",
+            "3",
+            "s",
+            "s",
+            "0",
+            "5",
+            "2",
+            "3",
+            "",
+            "1",
+            "2",
+            "1",
+            "6",
+            "s",
+            "n",
+            "0",
+            "0",
+        ]
+    )
     lines: list[str] = []
     menu = TerminalMenu(
         cache_dir=cache_dir,
@@ -176,7 +207,9 @@ def test_menu_arrow_navigation_boxes_and_ai_prompt_copy(
 
     # 1) Los recuadros Unicode mantienen exactamente el mismo ancho visible en todas las filas.
     ui = TerminalUI(input_fn=lambda _: "", output_fn=lambda _: None)
-    box = ui.render_box("Título", ["Fila corta", "---", "Fila muy larga " * 8], width=64, footer="Pie")
+    box = ui.render_box(
+        "Título", ["Fila corta", "---", "Fila muy larga " * 8], width=64, footer="Pie"
+    )
     assert all(visible_width(line) == 64 for line in box)
 
     # 2) Navegación real con flechas saltando automáticamente las cabeceras de sección:
@@ -185,15 +218,28 @@ def test_menu_arrow_navigation_boxes_and_ai_prompt_copy(
     #    - 1x UP -> [4] Prompts para hojas IA, ENTER -> DOWN (prompt español), ENTER copia, ESC vuelve
     #    - ESC sale del menú
     copied: list[str] = []
-    monkeypatch.setattr(menu_mod, "copy_to_clipboard", lambda txt: (copied.append(txt) or True, "wl-copy"))
+    monkeypatch.setattr(
+        menu_setup, "copy_to_clipboard", lambda txt: (copied.append(txt) or True, "wl-copy")
+    )
 
-    keys = iter([
-        "DOWN", "DOWN", "DOWN", "DOWN", "ENTER",
-        "DOWN", "RIGHT", "ESC",
-        "UP", "ENTER",
-        "DOWN", "ENTER", "ESC",
-        "ESC",
-    ])
+    keys = iter(
+        [
+            "DOWN",
+            "DOWN",
+            "DOWN",
+            "DOWN",
+            "ENTER",
+            "DOWN",
+            "RIGHT",
+            "ESC",
+            "UP",
+            "ENTER",
+            "DOWN",
+            "ENTER",
+            "ESC",
+            "ESC",
+        ]
+    )
     lines: list[str] = []
     menu = TerminalMenu(
         cache_dir=tmp_path / "cache",
@@ -218,6 +264,5 @@ def test_menu_stays_lightweight_without_loading_heavy_backends() -> None:
         "heavy = {'onnxruntime', 'mediapipe', 'moderngl', 'glfw', 'cv2', 'curituber.avatar.builder'};"
         "sys.exit(', '.join(sorted(heavy & set(sys.modules))) or 0)"
     )
-    res = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
+    res = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=False)
     assert res.returncode == 0, res.stderr
-
