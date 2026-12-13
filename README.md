@@ -11,6 +11,7 @@ Funciona en **Linux** (Arch/CachyOS, Ubuntu/Debian, Fedora en Wayland y X11), **
 - **De imagen a avatar 3D en un solo paso (*One-Shot*):** importa una imagen frontal o una hoja de 4 vistas (frente, espalda y perfiles) y genera un avatar 3D riggeado y cacheado en `.glb`. Los modelos pesados se ejecutan una sola vez y se liberan antes de pasar a modo en vivo.
 - **Seguimiento en tiempo real ligero:** cuerpo completo (360° para bailar o moverse de pie), modo sentado/streamer, manos y dedos individuales, rotación de cabeza y boca sincronizada por cámara + micrófono (*lip-sync*).
 - **Encuadres listos para streaming:** `stream` (del abdomen para arriba), `upper` (medio cuerpo), `full` (cuerpo entero) o `auto`.
+- **Cambio de avatar en vivo:** alterna entre tus avatares en caché (`1`–`9`, `0`, `N`/`P` o `curituber switch`) sin cerrar la cámara ni OBS, descargando primero el modelo anterior para ahorrar RAM.
 - **Salida flexible:**
   - **Cámara virtual** para usar tu avatar como webcam en **Discord, Meet, Zoom u OBS** (incluso sin ventana abierta con `--headless`).
   - **Ventana con fondo transparente real o chroma verde** para capturar directamente en **OBS Studio**.
@@ -74,7 +75,7 @@ La forma más fácil de usar Curituber es abrir su menú en terminal:
 1. **(Opcional) Crea tu hoja de 4 vistas:** entra a **`[4] Prompts para hojas IA`**, copia una plantilla con `Enter` y pégala junto a tu personaje en tu IA de imágenes favorita.
 2. **Importa tu personaje:** entra a **`[3] Importar nuevo personaje`** → pega o arrastra tu imagen PNG/JPG/WEBP (o un `.glb` riggeado).
    - Si una articulación, dedo o la boca necesita ajuste, puedes corregirlo desde **`[2] Mis avatares` → `Editar puntos`** (pulsa `M` en el editor para cambiar entre Cuerpo, Manos y Cara).
-3. **Elige tu encuadre:** entra a **`[5] Configurar cámara y vista`** y pon **Encuadre** en `stream (abdomen arriba)` si vas a grabar/stremear sentado.
+3. **Elige tu encuadre y cámara:** entra a **`[5] Configurar cámara y vista`** si quieres elegir webcam manualmente (por defecto autodetecta tu cámara física) y pon **Encuadre** en `stream (abdomen arriba)` si vas a grabar/stremear sentado.
 4. **Inicia en vivo:** elige **`[1] Iniciar avatar en vivo`** y pulsa `C` mirando al frente para calibrar tu postura neutra.
 
 ---
@@ -88,7 +89,16 @@ La forma más fácil de usar Curituber es abrir su menú en terminal:
 | **`B`** | Cambiar fondo de la ventana (`transparent` → `green` → `dark`) |
 | **`V`** | Mostrar / ocultar vista previa de tu webcam (PIP) |
 | **`O`** | Cambiar fondo de la cámara virtual (`green` → `dark` → `blue`, si está activa) |
+| **`1`–`9` / `0`** | Cambiar al avatar en caché `1`–`9` o al maniquí base (`0`) sin reiniciar la cámara (descarga el modelo previo para ahorrar RAM) |
+| **`N` / `]` y `P` / `[`** | Pasar al siguiente o anterior avatar disponible en vivo |
 | **`Q` / `Esc`** | Cerrar sesión y volver al menú |
+
+También puedes cambiar de avatar desde fuera de la ventana (por ejemplo en otro terminal, modo `--headless` o atajo global de teclado en tu gestor de ventanas como Niri) sin cortar el stream:
+
+```bash
+uv run curituber switch 2      # Cambia al avatar del slot 2 en caché
+uv run curituber switch next   # Siguiente avatar (o prev / 0 / nombre parcial)
+```
 
 ---
 
@@ -163,6 +173,10 @@ uv run curituber avatar --image ruta/personaje.png --framing stream --virtual-ca
 
 # Ver guía de OBS y cámara virtual para Linux, Windows o macOS
 uv run curituber stream-setup --os auto
+
+# Cambiar de avatar en vivo desde otra terminal o atajo global (sin reiniciar la cámara)
+uv run curituber switch 1
+uv run curituber switch next
 
 # Probar rendimiento y consumo real de RAM RSS
 uv run curituber avatar --headless --frames 60 --profile
