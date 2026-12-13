@@ -38,7 +38,7 @@ from curituber.avatar.pose_points import (
     apply_manual,
     to_manual,
 )
-from curituber.avatar.reference_pose import bone_pixels, estimate_reference_pose
+from curituber.avatar.reference_pose import bone_pixels, estimate_reference_pose, head_box
 from curituber.avatar.side_profile import refine_chin_from_profiles
 from curituber.avatar.view_sheet import Crop, find_figures
 
@@ -330,7 +330,8 @@ class _Cutout:
         if manual is not None:
             pose = apply_manual(pose, self.crop_box, manual)
         bones = bone_pixels(pose, self.alpha.shape)
-        alpha = repair_interior(self.rgb, self.alpha, self.background, bones)
+        head = head_box(pose, self.alpha.shape)
+        alpha = repair_interior(self.rgb, self.alpha, self.background, bones, head=head)
         rgb = decontaminate_edges(self.rgb, alpha, background=self.background)
         rgba = np.dstack([rgb, np.clip(alpha * 255.0, 0.0, 255.0).astype(np.uint8)])
         return CharacterView(rgba, alpha, pose, self.crop_box)

@@ -6,21 +6,31 @@ import cv2
 import numpy as np
 
 from curituber.avatar.body_grid import BodyGrid
-from curituber.avatar.parts import ARMS, LEGS
+from curituber.avatar.landmarks import CharacterLayout
+from curituber.avatar.parts import ARMS, HEAD, LEGS
 from curituber.avatar.side_profile import SideProfile
 from curituber.avatar.surface import local_radius
+from curituber.core.math3d import smoothstep
 
 _FLATTEST = 1.7  # Grosor máximo de una pieza respecto a su ancho: cuernos, mechones, orejas
 _HAND_RATIO = 0.7  # Las manos son más planas que el brazo
 _FOOT_START = 1.85  # Avance de la pierna a partir del cual es pie, que sí es más largo que ancho
 _SOLE_ROWS = 0.06  # Parte baja de la silueta que apoya en el suelo
 _RELIEF_M = 0.02  # Detalle de la cara delantera según la profundidad estimada
+_ROW_SMOOTH_TAPS = 7  # Filas que se promedian al redondear la cabeza de lado a lado
+_HEAD_SOFT_CELLS = 1.5  # Transición, en celdas, entre la cabeza y lo que la rodea
 
 
 class ViewsShaper:
     """Da a cada parte el grosor que se ve de perfil y la redondea hacia los bordes."""
 
-    def __init__(self, body: BodyGrid, profiles: list[SideProfile], depth: np.ndarray) -> None:
+    def __init__(
+        self,
+        body: BodyGrid,
+        profiles: list[SideProfile],
+        depth: np.ndarray,
+        layout: CharacterLayout,
+    ) -> None:
         gh, gw = body.fg.shape
         self._body = body
         self._depth = cv2.resize(depth.astype(np.float32), (gw, gh), interpolation=cv2.INTER_AREA)
@@ -28,13 +38,23 @@ class ViewsShaper:
         self._ahead, self._behind = (
             (np.mean(side, axis=0) for side in zip(*measured)) if measured else (None, None)
         )
+        # 1 en la cabeza de la barbilla hacia arriba y 0 en los hombros y el resto del cuerpo.
+        shoulders_v = max(0.5 * (layout.sh_l[1] + layout.sh_r[1]), layout.chin_y + 1e-3)
+        is_head = (body.parts.labels == HEAD).astype(np.float32)
+        soft_head = cv2.GaussianBlur(is_head, (0, 0), _HEAD_SOFT_CELLS)
+        self._head = soft_head * (1.0 - smoothstep(body.v, layout.chin_y, shoulders_v))
 
     def heights(
         self, part: int, mask: np.ndarray, context: np.ndarray
     ) -> tuple[np.ndarray, np.ndarray]:
         edt = self._edge_distance(context, standing=part in LEGS)
         radius = np.maximum(1.0, local_radius(edt))
-        dome = np.sqrt(np.maximum(0.0, 1.0 - (1.0 - np.clip(edt / radius, 0.0, 1.0)) ** 2))
+        dome = _round(edt / radius)
+        if part not in ARMS and self._ahead is not None and np.any(self._head[mask] > 0.0):
+            head = self._head
+            head_dome, half = self._head_dome(context)
+            dome = head * head_dome + (1.0 - head) * dome
+            radius = head * half + (1.0 - head) * radius
         ahead, behind = self._thickness(part, radius * self._body.cell_m)
 
         bump = (self._depth - float(np.median(self._depth[mask]))) * _RELIEF_M
@@ -56,9 +76,38 @@ class ViewsShaper:
             limit = np.where(progress > _FOOT_START, np.inf, limit)
         return np.minimum(self._ahead, limit), np.minimum(self._behind, limit)
 
+    def _head_dome(self, context: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        """Redondeo (0..1) de la cabeza y medio ancho, en celdas, de cada fila.
+
+        El perfil lateral ya redondea la coronilla; si además se redondeara hacia el borde de
+        arriba de la silueta, la cabeza acabaría en punta. Manda lo más estrecho de: un óvalo
+        de lado a lado a cada altura (una esfera en rodajas) y el redondeo hacia la mandíbula,
+        donde el perfil lateral no se cierra porque sigue hacia el cuello.
+        """
+        across, half = _row_spans(context)
+        crown = self._crown_columns(context)
+        open_top = self._edge_distance(context, standing=False, crown=crown)
+        dome = np.minimum(
+            _smooth_rows(_round(across / half), context),
+            _round(open_top / np.maximum(1.0, local_radius(open_top))),
+        )
+        return dome, half
+
+    def _crown_columns(self, context: np.ndarray) -> np.ndarray:
+        """Columnas cuya celda más alta es cabeza: ahí el borde de arriba es la coronilla."""
+        top = context.argmax(axis=0)
+        cols = np.arange(context.shape[1])
+        return context.any(axis=0) & (self._body.parts.labels[top, cols] == HEAD)
+
     @staticmethod
-    def _edge_distance(context: np.ndarray, *, standing: bool) -> np.ndarray:
-        """Celdas hasta el borde; la suela no cuenta, o los pies serían globos."""
+    def _edge_distance(
+        context: np.ndarray, *, standing: bool, crown: np.ndarray | None = None
+    ) -> np.ndarray:
+        """Celdas hasta el borde; la suela no cuenta, o los pies serían globos.
+
+        Tampoco cuenta el borde de arriba de las columnas `crown`: abiertas hacia arriba (el
+        borde de la imagen no es borde), solo se redondean de lado a lado y hacia abajo.
+        """
         gh, gw = context.shape
         pad = max(2, gh // 8)
         tall = np.vstack([context, np.zeros((pad, gw), dtype=bool)]).astype(np.uint8)
@@ -67,5 +116,35 @@ class ViewsShaper:
             ground = np.flatnonzero(context.any(axis=1))[-1]
             for col in np.flatnonzero(context.any(axis=0) & (lowest > ground - _SOLE_ROWS * gh)):
                 tall[lowest[col] :, col] = 1
+        if crown is not None:
+            top = np.where(crown, context.argmax(axis=0), 0)
+            tall[:gh][np.arange(gh)[:, None] < top[None, :]] = 1
         edt = cv2.distanceTransform(tall, cv2.DIST_L2, 5)[:gh]
         return np.maximum(0.0, edt - 1.0)
+
+
+def _round(t: np.ndarray) -> np.ndarray:
+    """Cuarto de círculo: 0 en el borde (t=0) y 1 a partir del radio (t>=1)."""
+    return np.sqrt(np.maximum(0.0, 1.0 - (1.0 - np.clip(t, 0.0, 1.0)) ** 2))
+
+
+def _smooth_rows(values: np.ndarray, mask: np.ndarray) -> np.ndarray:
+    """Suaviza de arriba a abajo dentro de `mask`: cada fila mide su ancho en celdas enteras
+    y, sin esto, el salto de una fila a la siguiente se vería como franjas."""
+    weight = mask.astype(np.float32)
+    across, down = np.ones((1, 1)), cv2.getGaussianKernel(_ROW_SMOOTH_TAPS, -1)
+    summed = cv2.sepFilter2D(values.astype(np.float32) * weight, -1, across, down)
+    counted = cv2.sepFilter2D(weight, -1, across, down)
+    return summed / np.maximum(counted, 1e-6)
+
+
+def _row_spans(mask: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Por celda: distancia al borde dentro de su fila y medio ancho del tramo de esa fila."""
+    cols = np.arange(mask.shape[1])
+    # Índice del último hueco a la izquierda y del primero a la derecha de cada celda.
+    gap_left = np.maximum.accumulate(np.where(mask, -1, cols), axis=1)
+    gap_right = np.minimum.accumulate(np.where(mask, mask.shape[1], cols)[:, ::-1], axis=1)[:, ::-1]
+    left, right = cols - gap_left, gap_right - cols
+    across = np.maximum(0, np.minimum(left, right) - 1)  # 0 en la celda del borde, como `edt`
+    half = np.maximum(1.0, 0.5 * (left + right) - 1.0)  # Del borde al centro del tramo
+    return across.astype(np.float32), half.astype(np.float32)

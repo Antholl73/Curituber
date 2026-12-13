@@ -139,11 +139,15 @@ def repair_interior(
     alpha: np.ndarray,
     background: np.ndarray | None,
     bone_points: np.ndarray,
+    *,
+    head: tuple[int, int, int, int] | None = None,
 ) -> np.ndarray:
     """Deja opaco el interior y, con fondo liso, recupera zonas borradas por parecérsele.
 
     Un hueco del color del fondo es ambiguo: puede ser una placa blanca o el espacio entre
-    el brazo y el cuerpo. Se rellena si el modelo dudaba o si un hueso (x, y) lo atraviesa.
+    el brazo y el cuerpo. Se rellena si el modelo dudaba, si un hueso (x, y) lo atraviesa o
+    si cae entero dentro de `head` (x0, y0, x1, y1): en la cabeza son ojos, dientes o brillos,
+    y dejarlos abiertos hunde la cara al darle volumen.
     """
     radius = max(2, int(round(0.008 * max(alpha.shape))))
     kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * radius + 1, 2 * radius + 1))
@@ -159,16 +163,37 @@ def repair_interior(
     if count:
         is_gap = ndimage.mean(alpha, regions, np.arange(1, count + 1)) < _SOLID
         is_gap &= ndimage.sum_labels(flat, regions, np.arange(1, count + 1)) > _MIN_GAP * flat.size
-        crossed = np.zeros(count + 1, dtype=bool)
+        # Huecos que son del personaje: los cruza un hueso o están dentro de la cabeza.
+        owned = np.zeros(count + 1, dtype=bool)
         if len(bone_points):
-            crossed[regions[bone_points[:, 1], bone_points[:, 0]]] = True
+            owned[regions[bone_points[:, 1], bone_points[:, 0]]] = True
+        if head is not None:
+            owned[1:] |= _inside_box(ndimage.find_objects(regions, count), head)
         rim = np.concatenate([regions[0], regions[-1], regions[:, 0], regions[:, -1]])
         is_outside = np.zeros(count + 1, dtype=bool)
         is_outside[rim] = True
-        gap = np.concatenate([[False], is_gap]) & ~crossed | is_outside
+        gap = np.concatenate([[False], is_gap]) & ~owned | is_outside
         gap[0] = False
         inside &= ~gap[regions]
     return np.where(inside, 1.0, repaired).astype(np.float32)
+
+
+def _inside_box(
+    slices: list[tuple[slice, slice] | None], box: tuple[int, int, int, int]
+) -> np.ndarray:
+    """Qué regiones (por su recuadro de `find_objects`) caben enteras en `box`."""
+    x0, y0, x1, y1 = box
+    return np.array(
+        [
+            s is not None
+            and s[0].start >= y0
+            and s[0].stop <= y1
+            and s[1].start >= x0
+            and s[1].stop <= x1
+            for s in slices
+        ],
+        dtype=bool,
+    )
 
 
 def segment_foreground_isnet(

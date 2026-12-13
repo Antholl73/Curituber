@@ -74,6 +74,7 @@ _BONES = (
     (RIGHT_HIP, RIGHT_KNEE),
     (RIGHT_KNEE, RIGHT_ANKLE),
 )
+_FACE = (NOSE, LEFT_EYE, RIGHT_EYE, LEFT_EAR, RIGHT_EAR)
 _COCO_MIRROR = [0, 2, 1, 4, 3, 6, 5, 8, 7, 10, 9, 12, 11, 14, 13, 16, 15]
 
 
@@ -134,6 +135,30 @@ def estimate_reference_pose(
         points[idx, :2] = np.clip(image_xy[coco] / (max(1, w), max(1, h)), 0.0, 1.0)
         points[idx, 2] = float(np.clip(confidence[coco], 0.0, 1.0))
     return points
+
+
+def head_box(points: np.ndarray | None, shape: tuple[int, int]) -> tuple[int, int, int, int] | None:
+    """Rectángulo (x0, y0, x1, y1) en píxeles que ocupa la cabeza; None si no se ve la cara.
+
+    Va desde arriba de la imagen hasta el hombro más alto y, a lo ancho, cubre la cara con un
+    margen igual a lo que hay de la cara a los hombros, que es del orden del ancho de la cabeza.
+    """
+    if points is None:
+        return None
+    face = points[list(_FACE)]
+    face = face[face[:, 2] >= MIN_CONFIDENCE]
+    shoulders = points[[LEFT_SHOULDER, RIGHT_SHOULDER]]
+    shoulders = shoulders[shoulders[:, 2] >= MIN_CONFIDENCE]
+    if not len(face) or not len(shoulders):
+        return None
+    h, w = shape
+    neck_y = float(shoulders[:, 1].min()) * h
+    margin = neck_y - float(face[:, 1].mean()) * h
+    if margin <= 0.0:
+        return None  # Cara por debajo de los hombros: pose mal detectada
+    x0 = int(max(0.0, float(face[:, 0].min()) * w - margin))
+    x1 = int(min(float(w), float(face[:, 0].max()) * w + margin + 1.0))
+    return x0, 0, x1, int(neck_y)
 
 
 def bone_pixels(points: np.ndarray | None, shape: tuple[int, int]) -> np.ndarray:

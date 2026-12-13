@@ -64,7 +64,7 @@ def build_from_views(
         BackAlignment(body, front, layout, back) if back is not None else None,
         sides,
     )
-    shaper = ViewsShaper(body, [profile for _, profile in sides.values()], depth)
+    shaper = ViewsShaper(body, [profile for _, profile in sides.values()], depth, layout)
     mesh = assemble_character(
         body,
         layout,

@@ -30,10 +30,13 @@ from curituber.avatar.matting import (
 )
 from curituber.avatar.pose_points import EDITABLE_POINTS, apply_manual, to_manual
 from curituber.core.topology import (
+    LEFT_EYE,
     LEFT_HIP,
     LEFT_KNEE,
     LEFT_SHOULDER,
     LEFT_WRIST,
+    NOSE,
+    RIGHT_EYE,
     RIGHT_HIP,
     RIGHT_KNEE,
     RIGHT_SHOULDER,
@@ -84,6 +87,51 @@ def test_white_belly_inside_torso_is_recovered_by_pose_bones() -> None:
     fixed = repair_interior(rgb, alpha, flat_background_color(rgb), bones)
     assert fixed[100, 100] == 1.0
     assert fixed[5, 5] == 0.0
+
+
+def _face_on_white() -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Cabeza oscura con dos ojos blancos del color del fondo, sobre un cuerpo; y su pose."""
+    rgb = np.full((200, 200, 3), 255, dtype=np.uint8)
+    alpha = np.zeros((200, 200), dtype=np.float32)
+    rgb[20:80, 70:130] = 30  # Cabeza
+    rgb[80:190, 50:150] = 30  # Cuerpo
+    alpha[20:190, 50:150] = 1.0
+    for x0 in (80, 106):  # Ojos (14x14 = 0,5 % de la imagen: no son motas)
+        rgb[40:54, x0 : x0 + 14] = 255
+        alpha[40:54, x0 : x0 + 14] = 0.02
+    rgb[120:150, 92:108] = 255  # Hueco real del cuerpo, por debajo de los hombros
+    alpha[120:150, 92:108] = 0.02
+    pose = _keypoints()
+    pose[:, 2] = 0.0
+    pose[NOSE] = (0.5, 0.3, 0.9)
+    pose[LEFT_EYE] = (0.565, 0.235, 0.9)
+    pose[RIGHT_EYE] = (0.435, 0.235, 0.9)
+    pose[LEFT_SHOULDER] = (0.7, 0.42, 0.9)
+    pose[RIGHT_SHOULDER] = (0.3, 0.42, 0.9)
+    return rgb, alpha, pose
+
+
+def test_white_eyes_inside_the_head_are_kept_but_body_gaps_stay_open() -> None:
+    """Los ojos del color del fondo no son agujeros: si lo fueran, la cara se hundiría."""
+    rgb, alpha, pose = _face_on_white()
+    head = reference_pose.head_box(pose, alpha.shape)
+    assert head is not None and head[3] < 120  # Termina en los hombros
+    bones = np.zeros((0, 2), dtype=int)
+    fixed = repair_interior(rgb, alpha, flat_background_color(rgb), bones, head=head)
+    assert fixed[46, 86] == 1.0 and fixed[46, 112] == 1.0
+    assert fixed[135, 100] < 0.1
+    assert repair_interior(rgb, alpha, flat_background_color(rgb), bones)[46, 86] < 0.1
+
+
+def test_head_box_needs_a_face_above_the_shoulders() -> None:
+    _, alpha, pose = _face_on_white()
+    assert reference_pose.head_box(None, alpha.shape) is None
+    no_face = pose.copy()
+    no_face[[NOSE, LEFT_EYE, RIGHT_EYE], 2] = 0.0
+    assert reference_pose.head_box(no_face, alpha.shape) is None
+    upside_down = pose.copy()
+    upside_down[[LEFT_SHOULDER, RIGHT_SHOULDER], 1] = 0.1
+    assert reference_pose.head_box(upside_down, alpha.shape) is None
 
 
 def test_busy_background_is_not_mistaken_for_a_flat_one() -> None:

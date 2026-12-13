@@ -364,6 +364,22 @@ def test_the_avatar_sticks_out_as_much_as_its_profile(
         assert z.min() == pytest.approx(-_metres(BODY_HALF), abs=_metres(10))
 
 
+def test_the_head_is_round_on_top_not_pointed(
+    avatar: tuple[RiggedCharacterMesh, np.ndarray],
+) -> None:
+    """La cabeza dibujada es un círculo de frente y de perfil: en 3D, una esfera.
+
+    El perfil ya redondea la coronilla; si se redondeara otra vez, acabaría en punta.
+    """
+    positions = avatar[0].positions
+    layout = _layout(_found()["front"])
+    radius = _metres(36)
+    centre = layout.to_world_xy(0.5, FRONT[NOSE][1] / H)[1]
+    for rise in (0.5, 0.75):
+        z = positions[np.abs(positions[:, 1] - (centre + rise * radius)) < 0.01, 2]
+        assert z.max() == pytest.approx(radius * np.sqrt(1.0 - rise**2), abs=0.12 * radius)
+
+
 # --- Pintura -------------------------------------------------------------------------------
 
 
