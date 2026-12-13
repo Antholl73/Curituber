@@ -62,7 +62,7 @@ class MenuSettings:
     """Preferencias de sesión del menú (viven solo en memoria, sin archivos extra)."""
 
     active_glb: Path | None = None
-    device: int | str = 0
+    device: int | str = "auto"
     pose_model: str = "full"
     hands_mode: str = "auto"
     enable_face: bool = True
@@ -669,12 +669,41 @@ class TerminalMenu:
             elif choice == "mirror":
                 s.mirror = not s.mirror
             elif choice == "device":
-                dev_hint = "ej. 0 o /dev/video0" if self._platform.os_key == "linux" else "ej. 0, 1"
-                dev = self._ui.ask_text(f"  Índice o ruta de cámara ({dev_hint}): ")
-                if dev:
-                    s.device = int(dev) if dev.isdigit() else dev
+                self._choose_camera_device()
             elif choice == "gpu":
                 s.prefer_gpu = not s.prefer_gpu
+
+    def _choose_camera_device(self) -> None:
+        from curituber.capture.camera import discover_physical_cameras
+
+        found = discover_physical_cameras()
+        options = [MenuItem("auto", "Automática (primera cámara física)", key="a")]
+        for i, (dev_id, label) in enumerate(found, 1):
+            dev_str = f"/dev/video{dev_id}" if isinstance(dev_id, int) else str(dev_id)
+            options.append(MenuItem(f"dev:{dev_id}", f"{dev_str} — {label}", key=str(i)))
+        options.append(MenuItem("manual", "Escribir índice o ruta manual", key="m"))
+        options.append(MenuItem("back", "Volver", key="0"))
+
+        choice, _ = self._ui.select(
+            "Seleccionar cámara de entrada",
+            options,
+            header_boxes=[self._status_box()],
+            cancel_value="back",
+        )
+        if choice in (None, "back"):
+            return
+        if choice == "auto":
+            self.settings.device = "auto"
+            self._set_status("ok", "Cámara en modo automático.")
+        elif choice.startswith("dev:"):
+            raw_id = choice[4:]
+            self.settings.device = int(raw_id) if raw_id.isdigit() else raw_id
+            self._set_status("ok", f"Cámara seleccionada: {self.settings.device}")
+        elif choice == "manual":
+            dev_hint = "ej. auto, 0, 1 o /dev/video1" if self._platform.os_key == "linux" else "ej. auto, 0, 1"
+            dev = self._ui.ask_text(f"  Índice o ruta de cámara ({dev_hint}): ")
+            if dev:
+                self.settings.device = int(dev) if dev.isdigit() else dev
 
     # --- 6. Guía OBS y Cámara Virtual (Linux / Windows / macOS) -----------------------------
 

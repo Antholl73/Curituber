@@ -237,6 +237,60 @@ def test_camera_decode_and_async_reader(monkeypatch) -> None:
         assert pair[1].shape == (16, 24, 3)
 
 
+def test_discover_physical_cameras_skips_virtual_and_auto_falls_back(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import curituber.capture.camera as cam_mod
+    from curituber.capture.camera import discover_physical_cameras
+
+    sys_v = tmp_path / "sys_video"
+    dev_d = tmp_path / "dev"
+    sys_v.mkdir()
+    dev_d.mkdir()
+
+    # video10 es virtual (v4l2loopback) -> debe ignorarse aunque tenga menor índice/nombre
+    v10 = sys_v / "video10"
+    v10.mkdir()
+    (v10 / "name").write_text("Curituber\n", encoding="utf-8")
+    (dev_d / "video10").write_text("", encoding="utf-8")
+
+    # video1 es cámara física (index 0) y video2 es nodo auxiliar de metadatos (index 1); video0 no existe
+    uvc = tmp_path / "uvcvideo"
+    uvc.mkdir()
+    for n, idx_val in ((2, 1), (1, 0)):
+        entry = sys_v / f"video{n}"
+        (entry / "device").mkdir(parents=True)
+        (entry / "device" / "driver").symlink_to(uvc)
+        (entry / "index").write_text(f"{idx_val}\n", encoding="utf-8")
+        (entry / "name").write_text("HP Wide Vision\n", encoding="utf-8")
+        (dev_d / f"video{n}").write_text("", encoding="utf-8")
+
+    monkeypatch.setattr(cam_mod.sys, "platform", "linux")
+    cams = discover_physical_cameras(sys_video_dir=sys_v, dev_dir=dev_d)
+    assert cams == [(1, "HP Wide Vision"), (2, "HP Wide Vision")]
+
+    # Fallback automático cuando `device=0` o `"auto"` y solo `1` abre
+    monkeypatch.setattr(cam_mod, "discover_physical_cameras", lambda: cams)
+
+    class _OnlyOneCap:
+        def __init__(self, dev: int | str, *_a: object) -> None:
+            self._ok = dev == 1
+        def isOpened(self) -> bool:
+            return self._ok
+        def set(self, *_a: object) -> bool:
+            return True
+        def get(self, prop: int) -> float:
+            return 640.0 if prop == cam_mod.cv2.CAP_PROP_FRAME_WIDTH else 480.0 if prop == cam_mod.cv2.CAP_PROP_FRAME_HEIGHT else 30.0
+        def read(self):
+            return True, np.zeros((16, 24, 3), dtype=np.uint8)
+        def release(self) -> None:
+            pass
+
+    monkeypatch.setattr(cam_mod.cv2, "VideoCapture", lambda dev, *_a: _OnlyOneCap(dev))
+    with WebcamCapture(CameraConfig(device=0, lock_framerate=False, async_capture=False)) as cam:
+        assert cam.actual_device == 1
+
+
 def test_hand_crossing_anatomy_velocity_and_optimal_2x2() -> None:
     def _make_hand_lms(wx: float, wy: float, px: float, py: float) -> list:
         pts = [SimpleNamespace(x=wx, y=wy, z=0.0) for _ in range(21)]

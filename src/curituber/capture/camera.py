@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import os
+from pathlib import Path
 import struct
 import sys
 import threading
@@ -38,6 +39,74 @@ def _disable_v4l2_dynamic_framerate(device: int | str) -> None:
         pass
     finally:
         os.close(fd)
+
+
+def _is_virtual_video_node(entry: Path) -> bool:
+    """True si la entrada `/sys/class/video4linux/videoN` es virtual (v4l2loopback, etc.)."""
+    try:
+        resolved = str(entry.resolve())
+    except OSError:
+        resolved = str(entry)
+    if "/devices/virtual/" in resolved:
+        return True
+    dev_link = entry / "device"
+    if not dev_link.exists():
+        return True
+    try:
+        driver = (dev_link / "driver").resolve().name.lower()
+    except OSError:
+        return False
+    return "loopback" in driver
+
+
+def discover_physical_cameras(
+    *,
+    sys_video_dir: Path = Path("/sys/class/video4linux"),
+    dev_dir: Path = Path("/dev"),
+) -> list[tuple[int | str, str]]:
+    """Lista cámaras físicas disponibles `[(indice_o_ruta, nombre_legible), ...]`.
+
+    En Linux lee sysfs descartando cámaras virtuales (p. ej. `v4l2loopback`) y prioriza
+    nodos de captura (`index == 0`) frente a nodos auxiliares de metadatos.
+    """
+    if not sys.platform.startswith("linux") or not sys_video_dir.is_dir():
+        return []
+
+    found: list[tuple[int, int, str, str]] = []
+    for entry in sorted(sys_video_dir.glob("video*")):
+        suffix = entry.name.removeprefix("video")
+        if not suffix.isdigit() or _is_virtual_video_node(entry):
+            continue
+        if not (dev_dir / entry.name).exists():
+            continue
+        idx_num = int(suffix)
+        try:
+            node_idx = int((entry / "index").read_text(encoding="utf-8", errors="ignore").strip())
+        except (OSError, ValueError):
+            node_idx = 0
+        try:
+            label = (entry / "name").read_text(encoding="utf-8", errors="ignore").strip()
+        except OSError:
+            label = entry.name
+        found.append((node_idx, idx_num, f"/dev/{entry.name}", label or entry.name))
+
+    found.sort(key=lambda item: (item[0] != 0, item[1]))
+    return [(item[1], item[3]) for item in found]
+
+
+def _candidate_devices(requested: int | str) -> list[int | str]:
+    """Genera el orden de dispositivos a probar según `--device`."""
+    physical = [dev for dev, _ in discover_physical_cameras()]
+    if requested == "auto":
+        return physical or [0, 1, 2, 3]
+    if requested == 0:
+        if physical:
+            # Si /dev/video0 no existe (p. ej. cámara re-enumerada a /dev/video1),
+            # probar primero las cámaras físicas detectadas y dejar 0 de respaldo.
+            ordered = list(physical) if 0 in physical else [*physical, 0]
+            return ordered
+        return [0, 1, 2, 3]
+    return [requested]
 
 
 def _camera_backends_for_platform(platform: str | None = None) -> tuple[int, ...]:
@@ -87,7 +156,7 @@ def _decode_bgr_rgb(
 class CameraConfig:
     """Configuración de captura de webcam."""
 
-    device: int | str = 0
+    device: int | str = "auto"
     width: int = 640
     height: int = 480
     fps: int = 30
@@ -105,6 +174,7 @@ class WebcamCapture:
         self._cap: cv2.VideoCapture | None = None
         self._bgr_flip: np.ndarray | None = None
         self._rgb: np.ndarray | None = None
+        self.actual_device: int | str = self.config.device
         self.actual_width: int = self.config.width
         self.actual_height: int = self.config.height
         self.actual_fps: float = float(self.config.fps)
@@ -123,15 +193,28 @@ class WebcamCapture:
 
     def open(self) -> WebcamCapture:
         cap: cv2.VideoCapture | None = None
-        for backend in _camera_backends_for_platform():
-            candidate = cv2.VideoCapture(self.config.device, backend)
-            if candidate.isOpened():
-                cap = candidate
+        chosen: int | str = self.config.device
+        backends = _camera_backends_for_platform()
+        for dev in _candidate_devices(self.config.device):
+            for backend in backends:
+                candidate = cv2.VideoCapture(dev, backend)
+                if candidate.isOpened():
+                    cap = candidate
+                    chosen = dev
+                    break
+                candidate.release()
+            if cap is not None:
                 break
-            candidate.release()
         if cap is None:
-            raise RuntimeError(f"No se pudo abrir la cámara {self.config.device}")
+            avail = discover_physical_cameras()
+            hint = (
+                f" Disponibles: {', '.join(f'{d} ({lbl})' for d, lbl in avail)}"
+                if avail
+                else " No se detectó ninguna cámara física conectada (o está ocupada por otra app)."
+            )
+            raise RuntimeError(f"No se pudo abrir la cámara {self.config.device}.{hint}")
 
+        self.actual_device = chosen
         cap.set(cv2.CAP_PROP_BUFFERSIZE, 2 if self.config.async_capture else 1)
         if self.config.fourcc and len(self.config.fourcc) == 4:
             cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*self.config.fourcc))
@@ -139,7 +222,7 @@ class WebcamCapture:
         cap.set(cv2.CAP_PROP_FRAME_HEIGHT, self.config.height)
         cap.set(cv2.CAP_PROP_FPS, self.config.fps)
         if self.config.lock_framerate:
-            _disable_v4l2_dynamic_framerate(self.config.device)
+            _disable_v4l2_dynamic_framerate(chosen)
 
         self.actual_width = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH)) or self.config.width
         self.actual_height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT)) or self.config.height
