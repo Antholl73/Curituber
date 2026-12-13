@@ -50,12 +50,13 @@ class ViewsShaper:
         edt = self._edge_distance(context, standing=part in LEGS)
         radius = np.maximum(1.0, local_radius(edt))
         dome = _round(edt / radius)
+        head = None
         if part not in ARMS and self._ahead is not None and np.any(self._head[mask] > 0.0):
             head = self._head
             head_dome, half = self._head_dome(context)
             dome = head * head_dome + (1.0 - head) * dome
             radius = head * half + (1.0 - head) * radius
-        ahead, behind = self._thickness(part, radius * self._body.cell_m)
+        ahead, behind = self._thickness(part, radius * self._body.cell_m, head)
 
         bump = (self._depth - float(np.median(self._depth[mask]))) * _RELIEF_M
         front = np.maximum(0.0, ahead * dome + bump * np.clip(edt / 4.0, 0.0, 1.0))
@@ -64,7 +65,13 @@ class ViewsShaper:
         front[rim] = back[rim] = 0.0
         return front.astype(np.float32), back.astype(np.float32)
 
-    def _thickness(self, part: int, width_m: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    def _thickness(
+        self, part: int, width_m: np.ndarray, head: np.ndarray | None = None
+    ) -> tuple[np.ndarray, np.ndarray]:
+        """Grosor (delante, detrás) en metros, con tope según el ancho de la pieza.
+
+        `head` es el peso (0..1) de la cabeza en cada celda, o None si la pieza no la toca.
+        """
         progress = self._body.parts.progress
         if part in ARMS or self._ahead is None:
             # De perfil un brazo separado del cuerpo se confunde con él: se supone redondo.
@@ -74,7 +81,16 @@ class ViewsShaper:
         limit = _FLATTEST * width_m
         if part in LEGS:
             limit = np.where(progress > _FOOT_START, np.inf, limit)
-        return np.minimum(self._ahead, limit), np.minimum(self._behind, limit)
+        ahead, behind = np.minimum(self._ahead, limit), np.minimum(self._behind, limit)
+        if head is not None:
+            # El perfil se mide desde el eje de los hombros, pero la cabeza suele ir adelantada:
+            # medida desde ahí, la barbilla parecería más gruesa de lo que es su ancho y el
+            # tope la hundiría. Por delante, el tope se cuenta desde el centro de la cabeza.
+            # Solo si está adelantada: por detrás, alas, pelo o capas engordan el perfil y
+            # moverían el centro hacia atrás, recortando la cara.
+            shift = head * np.maximum(0.0, 0.5 * (self._ahead - self._behind))
+            ahead = shift + np.minimum(self._ahead - shift, limit)
+        return ahead, behind
 
     def _head_dome(self, context: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
         """Redondeo (0..1) de la cabeza y medio ancho, en celdas, de cada fila.

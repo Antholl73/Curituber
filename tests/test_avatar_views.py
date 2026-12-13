@@ -100,9 +100,12 @@ def _standing(points: dict[int, Pixel], color: tuple[int, ...]) -> CharacterView
     return _view(canvas, points, color)
 
 
-def _profile(color: tuple[int, ...], points: dict[int, Pixel] = SIDE) -> CharacterView:
+def _profile(
+    color: tuple[int, ...], points: dict[int, Pixel] = SIDE, *, head_ahead: int = 0
+) -> CharacterView:
+    """Perfil que mira a la derecha; `head_ahead` adelanta la cabeza esos píxeles."""
     canvas = np.zeros((H, SIDE_W), dtype=np.uint8)
-    cv2.circle(canvas, (90, 60), 36, 1, -1)
+    cv2.circle(canvas, (90 + head_ahead, 60), 36, 1, -1)
     cv2.rectangle(canvas, (90 - BODY_HALF, 92), (90 + BODY_HALF, 380), 1, -1)
     cv2.rectangle(canvas, (90, BELLY_Y - 20), (90 + BELLY, BELLY_Y + 20), 1, -1)
     _limb(canvas, points, ARM_L, 14)
@@ -378,6 +381,46 @@ def test_the_head_is_round_on_top_not_pointed(
     for rise in (0.5, 0.75):
         z = positions[np.abs(positions[:, 1] - (centre + rise * radius)) < 0.01, 2]
         assert z.max() == pytest.approx(radius * np.sqrt(1.0 - rise**2), abs=0.12 * radius)
+
+
+def test_a_head_ahead_of_the_shoulders_keeps_its_chin() -> None:
+    """De perfil la cabeza suele ir por delante de los hombros, de donde se mide el grosor.
+
+    La barbilla es más estrecha que la cara, pero no por eso puede hundirse: tiene que
+    sobresalir lo mismo que en el perfil, o la nariz parecería un pico.
+    """
+    ahead = 30
+    side = {**SIDE, NOSE: (SIDE[NOSE][0] + ahead, SIDE[NOSE][1])}
+    found = {
+        **_found(),
+        "left": _profile(RED, side, head_ahead=ahead).mirrored(),
+        "right": _profile(YELLOW, side, head_ahead=ahead),
+    }
+    positions = _build(align_views(found))[0].positions
+    layout = _layout(found["front"])
+    middle = np.abs(positions[:, 0]) < 0.03
+    for rise in (0.3, 0.5, 0.7):  # Por debajo del centro, hacia la barbilla
+        height = layout.to_world_xy(0.5, (FRONT[NOSE][1] + rise * 36) / H)[1]
+        z = positions[middle & (np.abs(positions[:, 1] - height) < 0.01), 2]
+        # Algo menos que el perfil: la mandíbula se redondea hacia el cuello.
+        assert z.max() == pytest.approx(_metres(ahead + 36 * np.sqrt(1.0 - rise**2)), rel=0.12)
+
+
+def test_hair_or_wings_behind_the_head_do_not_flatten_the_face() -> None:
+    """Lo que asoma de perfil por detrás de la cabeza no es cabeza: la cara no se recorta."""
+    sides = []
+    for color in (RED, YELLOW):
+        view = _profile(color)
+        cv2.rectangle(view.alpha, (90 - 36 - 60, 30), (90 - 30, 90), 1.0, -1)  # Melena o alas
+        sides.append(view)
+    found = {**_found(), "left": sides[0].mirrored(), "right": sides[1]}
+    positions = _build(align_views(found))[0].positions
+    layout = _layout(found["front"])
+    middle = np.abs(positions[:, 0]) < 0.03
+    for rise in (0.0, 0.5):
+        height = layout.to_world_xy(0.5, (FRONT[NOSE][1] + rise * 36) / H)[1]
+        z = positions[middle & (np.abs(positions[:, 1] - height) < 0.01), 2]
+        assert z.max() == pytest.approx(_metres(36 * np.sqrt(1.0 - rise**2)), rel=0.12)
 
 
 # --- Pintura -------------------------------------------------------------------------------
