@@ -392,3 +392,42 @@ def test_open_hand_fingers_build_volumetric_3d_capsules() -> None:
     )
     assert bool(trimmed[0, 0]) is True  # Membrana pulgar-índice intacta (sin hueco)
     assert bool(trimmed[0, 1]) is False  # Silueta 2D del pulgar recortada limpiamente
+
+
+def test_chin_moves_with_the_head_and_the_neck_takes_the_turn() -> None:
+    """La barbilla va rígida con la cabeza; el paso a cuello queda debajo, a lo largo del cuello.
+
+    Antes la cabeza empezaba a pesar por debajo del mentón y no pesaba del todo hasta la boca: al
+    girar o asentir, la barbilla tiraba del cuello y el cuello de la barbilla.
+    """
+    points = {**POSE, NOSE: (150, 70), LEFT_SHOULDER: (180, 140), RIGHT_SHOULDER: (120, 140)}
+    points.update({LEFT_ELBOW: (225, 150), LEFT_WRIST: (265, 160)})
+    points.update({RIGHT_ELBOW: (75, 150), RIGHT_WRIST: (35, 160)})
+    canvas = np.zeros((H, W), dtype=np.uint8)
+    cv2.circle(canvas, (150, 70), 30, 1, -1)
+    cv2.rectangle(canvas, (140, 95), (160, 136), 1, -1)  # Cuello
+    cv2.rectangle(canvas, (182, 70), (190, 122), 1, -1)  # Mechón que cuelga junto a la cara
+    cv2.rectangle(canvas, (118, 132), (182, 246), 1, -1)
+    for chain in (
+        (LEFT_SHOULDER, LEFT_ELBOW, LEFT_WRIST),
+        (RIGHT_SHOULDER, RIGHT_ELBOW, RIGHT_WRIST),
+    ):
+        cv2.polylines(canvas, [np.array([points[i] for i in chain], np.int32)], False, 1, 16)
+    alpha = canvas.astype(np.float32)
+    layout = infer_character_layout(alpha, _keypoints(points))
+    mesh = build_rigged_character_mesh(alpha, alpha * 0.5, layout, grid_height=120)
+    head_j = CANONICAL_BONES.index("head")
+    head_w = (mesh.weights * (mesh.joints == head_j)).sum(axis=1)
+
+    def head_at(pixel: Pixel) -> np.ndarray:
+        found = _vertices_at(mesh, pixel)
+        assert len(found), f"no hay malla en {pixel}"
+        return head_w[found]
+
+    chin = round(layout.chin_y * H)
+    assert head_at((150, 80)).min() > 0.99  # Cara
+    assert head_at((150, chin - 2)).min() > 0.95  # Barbilla, entera con la cabeza
+    neck = [float(head_at((150, y)).mean()) for y in range(chin + 2, 137, 3)]
+    assert neck == sorted(neck, reverse=True) and neck[-1] < 0.05  # Baja poco a poco hasta la base
+    assert any(0.1 < w < 0.9 for w in neck)  # La mezcla está en el cuello, no en la barbilla
+    assert head_at((186, 110)).min() > 0.95  # El pelo junto a la cara sigue a la cabeza

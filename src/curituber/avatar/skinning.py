@@ -243,16 +243,27 @@ def pose_trunk(
         neck_lo = max(chest, sh_y + min(0.018, 0.25 * neck_span), neck - 0.028)
         neck_hi = max(neck_lo + min(0.018, 0.30 * neck_span), neck + 0.004)
         chin_y = max(chin, neck_hi + 0.008)
-        head_hi = max(chin_y + min(0.022, 0.35 * neck_span), rest["head"][1] + 0.012)
 
         neck_half = _estimate_neck_half_width(posed, neck_lo, chin_y, sh_half)
         to_neck_y = smoothstep(yu, neck_lo, neck_hi)
         # Debajo del mentón solo gira la columna estrecha del cuello; hombros/trapecios quedan en
         # pecho.
         in_neck_x = 1.0 - smoothstep(xu, neck_half * 0.90, neck_half * 1.25 + 0.015)
-        above_chin = smoothstep(yu, chin_y - 0.008, head_hi)
-        to_neck = np.maximum(to_neck_y * in_neck_x, above_chin)
-        to_head = smoothstep(yu, chin_y - 0.014, head_hi)
+        # La cara entera, mentón incluido, va rígida con la cabeza. En la columna del cuello el
+        # paso a cabeza se reparte por todo su largo (al menos 4 cm) y termina justo bajo el
+        # mentón: así la barbilla no arrastra el cuello ni el cuello tira de la barbilla.
+        head_lo = chin_y - 0.004
+        ramp = max(0.04, 0.9 * (head_lo - neck_hi))
+        head_in = smoothstep(yu, max(neck_lo, head_lo - ramp), head_lo)
+        # Fuera de la columna (melenas, hombreras, cuellos altos de ropa) el paso sigue siendo
+        # suave y sube hasta un poco por encima del mentón: un corte brusco ahí estira el pelo
+        # o levanta la ropa al girar. La mezcla entre ambos es más ancha que la del cuello para
+        # que el pelo de detrás no se rasgue.
+        head_hi = max(chin_y + min(0.022, 0.35 * neck_span), rest["head"][1] + 0.012)
+        head_out = smoothstep(yu, chin_y - 0.012, head_hi)
+        in_head_x = 1.0 - smoothstep(xu, neck_half * 0.90, neck_half * 1.6 + 0.02)
+        to_head = head_out + (head_in - head_out) * in_head_x
+        to_neck = np.maximum(to_neck_y * in_neck_x, to_head)
         w_hi = np.stack(
             [1.0 - to_neck, to_neck * (1.0 - to_head), to_neck * to_head],
             axis=1,
