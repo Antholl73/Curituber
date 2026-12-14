@@ -2,7 +2,8 @@
 
 Herramienta ligera y multiplataforma de **character swap 3D en tiempo real** a partir de **una sola imagen** (o una hoja de personaje con frente, espalda y perfiles). Pensada para streaming, videollamadas y creación de contenido con bajo consumo de RAM (`< 450–500 MB`) y sin necesidad de equipos de gama alta.
 
-Funciona en **Linux** (Arch/CachyOS, Ubuntu/Debian, Fedora en Wayland y X11), **Windows 10/11** y **macOS**.
+Funciona en **Linux** (Arch/CachyOS, Ubuntu/Debian, Fedora en Wayland y X11), **Windows 10/11** y **macOS** con Apple Silicon.
+No necesita GPU dedicada: con una GPU NVIDIA el importador va más rápido, pero todo funciona también en CPU.
 
 ---
 
@@ -21,15 +22,63 @@ Funciona en **Linux** (Arch/CachyOS, Ubuntu/Debian, Fedora en Wayland y X11), **
 
 ## Requisitos
 
-- **Python 3.12** y **[uv](https://docs.astral.sh/uv/)** (gestor rápido de entornos).
-- Una **webcam** (y opcionalmente un micrófono para *lip-sync*).
-- GPU opcional (CUDA en Linux/Windows, DirectML en Windows, CoreML en macOS) con respaldo automático a CPU.
+### Para todos los sistemas
+
+| Qué | Detalle |
+| :--- | :--- |
+| **Python 3.12** | Exactamente la 3.12 (`>=3.12,<3.13`). No hace falta instalarlo a mano: `uv` lo descarga si no lo tienes. |
+| **[uv](https://docs.astral.sh/uv/)** | Gestor de entornos y dependencias. Instala todo lo de Python con un solo comando. |
+| **git** | Para clonar el repositorio. |
+| **Webcam** | Obligatoria para el modo en vivo. El micrófono es opcional (*lip-sync* por voz). |
+| **OpenGL 3.3** | Cualquier GPU con drivers actuales (integrada vale). Se usa para dibujar el avatar. |
+| **Espacio en disco** | Unos 1,5 GB: 1,1 GB del entorno de Python (`.venv`) y 340 MB de modelos. CUDA y cuDNN por pip ocupan bastante más. |
+| **Internet** | Solo la primera vez, para instalar paquetes y descargar los modelos. |
+
+La GPU NVIDIA **no es obligatoria**: sin ella todo funciona en CPU (ver [Sin GPU](#sin-gpu-solo-cpu)).
+
+### Linux
+
+- **x86_64** con glibc 2.28 o superior, o **ARM64** con glibc 2.34 o superior (cualquier distribución actual).
+- **PortAudio (obligatorio):** el paquete de audio de Python no lo trae en Linux y sin él el modo en vivo no arranca.
+- **OpenGL/EGL:** las bibliotecas `libGL` y `libEGL` (Mesa o el driver de NVIDIA). EGL permite dibujar sin ventana (`--headless`).
+- **Wayland y X11** funcionan los dos.
+
+Instala lo del sistema según tu distribución:
+
+```bash
+# Arch / CachyOS
+sudo pacman -S --needed git portaudio mesa
+
+# Ubuntu / Debian
+sudo apt install git libportaudio2 libgl1 libegl1 libglib2.0-0
+
+# Fedora
+sudo dnf install git portaudio mesa-libGL mesa-libEGL
+```
+
+> Si tienes GPU NVIDIA, el driver propietario ya trae su `libGL` y `libEGL`.
+> Para la cámara virtual hace falta además `v4l2loopback` (ver [Cómo usarlo en OBS…](#cómo-usarlo-en-obs-discord-meet-o-zoom)).
+
+### Windows 10 / 11
+
+- **Windows de 64 bits** (x64).
+- **[Microsoft Visual C++ Redistributable](https://aka.ms/vs/17/release/vc_redist.x64.exe)** (x64). Casi todos los equipos ya lo tienen; si ONNX Runtime da error al cargar una DLL, instálalo.
+- PortAudio y OpenGL ya vienen incluidos con los paquetes de Python y el driver de vídeo.
+- Para la cámara virtual: **[OBS Studio](https://obsproject.com/)** (trae *OBS Virtual Camera*).
+
+### macOS
+
+- **Solo Mac con Apple Silicon (M1 o posterior) y macOS 15 o superior.** MediaPipe 1.3 no publica paquetes
+  para Mac con Intel, y OpenCV 5.1 (la versión de `uv.lock`) los publica solo para macOS 15 en adelante.
+- No hace falta instalar nada del sistema aparte de git (`xcode-select --install`).
+- Da permiso de **cámara** (y micrófono, si lo usas) a tu terminal en *Ajustes del Sistema → Privacidad y seguridad*.
+- Para la cámara virtual: **[OBS Studio](https://obsproject.com/)**.
 
 ---
 
-## Instalación rápida
+## Instalación paso a paso
 
-### 1. Instalar `uv` (si aún no lo tienes)
+### 1. Instalar `uv`
 
 **Linux / macOS:**
 ```bash
@@ -41,7 +90,9 @@ curl -LsSf https://astral.sh/uv/install.sh | sh
 powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | iex"
 ```
 
-### 2. Clonar el repositorio e instalar dependencias
+Cierra y vuelve a abrir la terminal para que encuentre el comando `uv`.
+
+### 2. Clonar el repositorio e instalar las dependencias de Python
 
 ```bash
 git clone https://github.com/Antholl73/Curituber.git
@@ -49,7 +100,126 @@ cd Curituber
 uv sync
 ```
 
-> Los modelos de IA necesarios se descargan automáticamente la primera vez que usas el tracker o importas un personaje (también puedes descargarlos antes desde el menú o con `uv run curituber download-models`).
+`uv sync` crea el entorno `.venv` con Python 3.12 y todo lo que pide [`pyproject.toml`](pyproject.toml):
+ONNX Runtime (`onnxruntime-gpu` en Linux/Windows, `onnxruntime` en macOS), MediaPipe, OpenCV, ModernGL, GLFW,
+NumPy, SciPy, Pillow, pygltflib, pyvirtualcam, sounddevice y psutil. No tienes que instalar ninguno a mano.
+
+Si tienes GPU NVIDIA y quieres que `uv` instale también CUDA y cuDNN, usa `uv sync --extra cuda` en su lugar
+(ver [Usar la GPU](#usar-la-gpu-nvidia-cuda)).
+
+### 3. Descargar los modelos de IA
+
+```bash
+uv run curituber download-models
+```
+
+Se guardan en la carpeta [`models/`](models) del repositorio. Si te saltas este paso, Curituber descarga los que
+falten la primera vez que los necesita. También puedes hacerlo desde el menú: **`[7] Diagnóstico y modelos IA`
+→ `Descargar modelos faltantes`**.
+
+| Archivo | Para qué sirve | Tamaño aprox. | Origen |
+| :--- | :--- | ---: | :--- |
+| `pose_landmarker_lite.task` | Seguimiento del cuerpo (rápido) | 6 MB | MediaPipe (Google) |
+| `pose_landmarker_full.task` | Seguimiento del cuerpo (más preciso) | 9 MB | MediaPipe (Google) |
+| `face_landmarker.task` | Cara, ojos y boca | 4 MB | MediaPipe (Google) |
+| `hand_landmarker.task` | Manos y dedos | 8 MB | MediaPipe (Google) |
+| `isnet-general-use.onnx` | Recortar el fondo al importar | 169 MB | Hugging Face |
+| `depth_anything_v2_vits.onnx` | Relieve 3D al importar | 95 MB | Hugging Face |
+| `rtmpose-m_humanart_256x192.onnx` | Puntos del cuerpo en dibujos al importar | 52 MB | OpenMMLab |
+
+- `uv run curituber download-models --group tracking` descarga solo los de seguimiento en vivo, y
+  `--group oneshot` solo los del importador. `--force` los vuelve a descargar.
+- Para guardarlos en otra carpeta, define la variable `CURITUBER_MODELS_DIR`. Los avatares generados se guardan en
+  `cache/` (o en `CURITUBER_CACHE_DIR`).
+- Sin internet, copia los archivos con esos mismos nombres dentro de `models/`.
+
+### 4. Arrancar Curituber
+
+```bash
+uv run curituber
+```
+
+Sin argumentos abre el menú interactivo (igual que `uv run curituber menu`, `./scripts/menu.sh` o `scripts\menu.bat`).
+Sigue el [flujo recomendado](#flujo-recomendado-la-primera-vez) para importar tu primer personaje.
+
+---
+
+## Usar la GPU (NVIDIA CUDA)
+
+**Para qué se usa:** solo para **importar** un personaje (recortar el fondo con IS-Net y calcular el relieve con
+Depth Anything), que es más rápido con CUDA. El seguimiento en vivo (MediaPipe) va siempre en CPU,
+y el avatar se dibuja con OpenGL en cualquier GPU. Así que **la GPU NVIDIA es opcional**.
+
+**Qué elige Curituber:** si hay GPU NVIDIA con CUDA y cuDNN, usa CUDA; en macOS usa CoreML (incluido en
+`onnxruntime`); en cualquier otro caso, CPU. Si CUDA falla al arrancar, vuelve a la CPU solo. Si hay driver NVIDIA
+pero faltan CUDA o cuDNN, lo avisa en la consola.
+
+### Versiones que necesitas
+
+La versión instalada de `onnxruntime-gpu` es la **1.32** (ver `uv.lock`). Desde la 1.27, el paquete de PyPI está
+compilado con **CUDA 13** ([requisitos de ONNX Runtime](https://onnxruntime.ai/docs/execution-providers/CUDA-ExecutionProvider.html#requirements)):
+
+| Componente | Versión |
+| :--- | :--- |
+| Driver NVIDIA | Rama **R580 o superior** (580.xx o más nuevo) — [descargar driver](https://www.nvidia.com/Download/index.aspx) |
+| CUDA Toolkit | **13.x** (13.0 o más nuevo) — [CUDA Toolkit](https://developer.nvidia.com/cuda-toolkit) |
+| cuDNN | **9.x para CUDA 13** (NVIDIA recomienda la 9.29) — [cuDNN](https://developer.nvidia.com/cudnn) |
+
+> **cuDNN 8 no sirve** con este ONNX Runtime, ni CUDA 12. Comprueba en las
+> [notas de CUDA 13](https://docs.nvidia.com/cuda/cuda-toolkit-release-notes/index.html) que tu GPU sigue soportada.
+> Para ver tu driver: `nvidia-smi`.
+
+### Opción A (recomendada): CUDA y cuDNN desde pip
+
+Solo necesitas el **driver** NVIDIA. CUDA 13 y cuDNN 9 se instalan dentro de `.venv` como paquetes `nvidia-*`
+(es una descarga grande):
+
+```bash
+uv sync --extra cuda
+```
+
+Curituber los encuentra solo (llama a `onnxruntime.preload_dlls()`), sin tocar `PATH` ni `LD_LIBRARY_PATH`.
+Recuerda poner `--extra cuda` cada vez que vuelvas a ejecutar `uv sync`, o `uv` los quitará.
+
+### Opción B: CUDA y cuDNN instalados en el sistema
+
+Instala el **CUDA Toolkit 13** y **cuDNN 9 para CUDA 13** desde los enlaces de la tabla, y luego `uv sync` normal.
+
+- **Arch / CachyOS:** `sudo pacman -S cuda cudnn` (hoy los paquetes oficiales son CUDA 13 y cuDNN 9).
+- **Ubuntu / Debian / Fedora:** usa el repositorio de NVIDIA que indica la página de descarga de CUDA y de cuDNN
+  (elige la versión de cuDNN para CUDA 13). Si las bibliotecas no quedan en una ruta del sistema, añádelas:
+  ```bash
+  export LD_LIBRARY_PATH=/usr/local/cuda/lib64:$LD_LIBRARY_PATH
+  ```
+  cuDNN 9 necesita también `zlib` (ya instalado en casi todas las distribuciones).
+- **Windows:** instala CUDA 13 y cuDNN 9 (para CUDA 13) con sus instaladores y asegúrate de que la carpeta `bin`
+  de cuDNN está en el `PATH`.
+
+### Comprobar que se usa la GPU
+
+```bash
+uv run python -c "from curituber.avatar.onnx_runner import _select_providers; print(_select_providers(True))"
+```
+
+Si sale `['CUDAExecutionProvider', 'CPUExecutionProvider']`, el importador usará la GPU. Si sale solo
+`['CPUExecutionProvider']`, revisa [Problemas frecuentes](#problemas-frecuentes).
+
+### Otras GPU
+
+- **Windows con AMD o Intel:** el paquete `onnxruntime-gpu` solo trae CUDA, así que el importador usa la CPU.
+- **macOS (Apple Silicon):** usa CoreML automáticamente, sin instalar nada.
+- **Linux con AMD o Intel:** CPU para el importador; OpenGL usa tu GPU para dibujar.
+
+## Sin GPU (solo CPU)
+
+No hay que instalar nada más: con `uv sync` ya funciona. Sin CUDA, Curituber usa la CPU automáticamente.
+Para forzar la CPU aunque tengas GPU (por ejemplo si CUDA da problemas o para ahorrar VRAM):
+
+- En el menú: **`[5] Configurar cámara y vista` → `GPU al importar`** (tecla `g`) → `solo CPU`.
+- En la terminal: `uv run curituber import-avatar personaje.png --cpu-only`.
+
+Importar un personaje en CPU tarda más, pero solo se hace una vez:
+el avatar queda guardado en caché. El modo en vivo funciona igual con o sin GPU.
 
 ---
 
@@ -192,11 +362,66 @@ uv run curituber avatar --headless --frames 60 --profile
 
 ---
 
+## Problemas frecuentes
+
+**`Could not load library libcudnn...`, `libcudnn.so.9: cannot open shared object file` o `cudnn64_9.dll` no encontrada**
+Falta cuDNN 9 para CUDA 13. Lo más fácil es `uv sync --extra cuda`; o instálalo en el sistema
+(ver [Usar la GPU](#usar-la-gpu-nvidia-cuda)). Mientras tanto Curituber sigue funcionando en CPU.
+
+**`libcublasLt.so.13` o `libcudart.so.13` no encontrada / avisa de que usará la CPU aunque tengas NVIDIA**
+Falta CUDA 13 o tienes una versión anterior (CUDA 12 no sirve con `onnxruntime-gpu` 1.32). Usa
+`uv sync --extra cuda` o instala CUDA 13. Si lo instalaste en el sistema en Linux, revisa `LD_LIBRARY_PATH`.
+
+**`CUDA driver version is insufficient for CUDA runtime version`**
+El driver es demasiado antiguo para CUDA 13. Actualízalo a la rama R580 o superior (`nvidia-smi` muestra la versión).
+
+**Quiero olvidarme de la GPU**
+Pon `GPU al importar` en `solo CPU` (menú `[5]`, tecla `g`) o usa `--cpu-only`. Todo funciona igual, solo más lento al importar.
+
+**`OSError: PortAudio library not found` al iniciar el modo en vivo (Linux)**
+Instala PortAudio: `sudo pacman -S portaudio` (Arch), `sudo apt install libportaudio2` (Ubuntu/Debian) o
+`sudo dnf install portaudio` (Fedora).
+
+**`libGL.so.1` o `libEGL.so.1: cannot open shared object file` (Linux)**
+Instala las bibliotecas de OpenGL de tu distribución (ver [Requisitos → Linux](#linux)). En un servidor sin pantalla
+usa `--headless`, que dibuja con EGL sin ventana.
+
+**`No se pudo abrir la cámara …`**
+- Cierra otras apps que usen la webcam (Discord, Meet, el navegador u OBS) y vuelve a probar.
+- Elige la cámara a mano: menú `[5] → Cámara (device)`, o `--device 1` (en Linux también `--device /dev/video0`).
+  El mensaje de error lista las cámaras que encontró.
+- **Linux:** tu usuario debe tener acceso a `/dev/video*` (normalmente el grupo `video`).
+- **macOS:** concede permiso de cámara a tu terminal en *Ajustes del Sistema → Privacidad y seguridad → Cámara*.
+- **Windows:** revisa *Configuración → Privacidad y seguridad → Cámara* y permite el acceso a las apps de escritorio.
+- Para comprobar la cámara sin avatar: menú `[7] → Probar solo tracker de cámara` o `uv run curituber track`.
+
+**`Aviso: micrófono no disponible …`**
+No es un error: el *lip-sync* sigue funcionando solo con la cámara. Para usar el micrófono, revisa los permisos de
+micrófono del sistema o elige otro con `--mic-device`. Para no usarlo, `--no-mic`.
+
+**Falla la descarga de modelos**
+Comprueba tu conexión y vuelve a lanzar `uv run curituber download-models`. Si un archivo quedó dañado,
+`uv run curituber download-models --force`. También puedes copiarlos a mano en `models/` (ver la tabla de modelos).
+
+**La cámara virtual no aparece en Discord, Meet o Zoom**
+Sigue los pasos de [Cómo usarlo en OBS, Discord, Meet o Zoom](#cómo-usarlo-en-obs-discord-meet-o-zoom)
+(`v4l2loopback` en Linux, OBS Studio en Windows y macOS) y reinicia la app de videollamada.
+
+**`uv sync` falla en Mac con Intel o en macOS 14 o anterior**
+Esos sistemas no tienen paquetes de MediaPipe u OpenCV compatibles (ver [Requisitos → macOS](#macos)).
+
+---
+
 ## Desarrollo y pruebas
+
+`uv sync` ya instala pytest (grupo `dev`).
 
 ```bash
 # Ejecutar toda la suite de pruebas
-.venv/bin/pytest -v
+.venv/bin/pytest -q
+
+# Revisar el estilo del código
+uvx ruff check
 ```
 
 La arquitectura interna del proyecto está documentada en [GEMINI.md](GEMINI.md).
