@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import base64
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 import os
 import re
@@ -12,6 +13,8 @@ import shutil
 import subprocess
 import sys
 import textwrap
+import time
+from typing import Protocol
 import unicodedata
 
 try:
@@ -64,6 +67,16 @@ class MenuItem:
     key: str | None = None
     hint: str = ""
     selectable: bool = True
+
+
+class SideAnimation(Protocol):
+    """Algo que se redibuja solo junto a un menú (p. ej. el avatar girando a la derecha)."""
+
+    interval: float  # Segundos entre fotogramas
+
+    def draw(self, menu_lines: int) -> str:
+        """Secuencia del fotograma siguiente para un menú de `menu_lines` filas."""
+        ...
 
 
 def menu_section(title: str) -> MenuItem:
@@ -121,9 +134,15 @@ def wrap_lines(text: str, width: int) -> list[str]:
     return out
 
 
-def _read_key_windows() -> str:
-    """Lee teclas y flechas en consola de Windows usando `msvcrt`."""
+def _read_key_windows(timeout: float | None = None) -> str:
+    """Lee teclas y flechas en consola de Windows usando `msvcrt` ("" si pasa `timeout`)."""
     assert msvcrt is not None
+    if timeout is not None:
+        end = time.monotonic() + timeout
+        while not msvcrt.kbhit():
+            if time.monotonic() >= end:
+                return ""
+            time.sleep(0.01)
     ch = msvcrt.getwch()
     if ch in ("\r", "\n"):
         return "ENTER"
@@ -146,6 +165,24 @@ def _read_key_windows() -> str:
     return ch
 
 
+@contextmanager
+def keys_without_echo() -> Iterator[None]:
+    """Deja la terminal en modo cbreak todo el rato (sin eco ni huecos entre tecla y tecla).
+
+    Hace falta al animar: entre dos lecturas, una tecla pulsada se escribiría en pantalla.
+    """
+    if termios is None or tty is None or not sys.stdin.isatty():
+        yield
+        return
+    fd = sys.stdin.fileno()
+    old = termios.tcgetattr(fd)
+    try:
+        tty.setcbreak(fd)
+        yield
+    finally:
+        termios.tcsetattr(fd, termios.TCSADRAIN, old)
+
+
 def read_key_tty() -> str:
     """Lee una tecla en modo cbreak decodificando flechas, Enter, Esc y atajos (Linux/macOS/Win)."""
     if msvcrt is not None and sys.platform == "win32":
@@ -156,37 +193,58 @@ def read_key_tty() -> str:
     old = termios.tcgetattr(fd)
     try:
         tty.setcbreak(fd)
-        ch = os.read(fd, 1)
-        if not ch:
-            return "ESC"
-        if ch in (b"\r", b"\n"):
-            return "ENTER"
-        if ch == b"\x03":
-            return "CTRL_C"
-        if ch in (b"\x7f", b"\x08"):
-            return "BACKSPACE"
-        if ch == b"\x1b":
-            # Esperar brevemente para distinguir Esc suelto de secuencia de flechas (\x1b[A).
-            if not select.select([fd], [], [], 0.03)[0]:
-                return "ESC"
-            nxt = os.read(fd, 1)
-            if nxt in (b"[", b"O") and select.select([fd], [], [], 0.03)[0]:
-                code = os.read(fd, 1)
-                arrows = {b"A": "UP", b"B": "DOWN", b"C": "RIGHT", b"D": "LEFT"}
-                if code in arrows:
-                    return arrows[code]
-                if code == b"H":
-                    return "HOME"
-                if code == b"F":
-                    return "END"
-                # Descartar secuencias extendidas (PgUp/Del: \x1b[5~)
-                while select.select([fd], [], [], 0.005)[0]:
-                    if os.read(fd, 1) in (b"~", b"A", b"B", b"C", b"D"):
-                        break
-            return "ESC"
-        return ch.decode("utf-8", errors="ignore")  # `ignore` nunca lanza: bytes sueltos -> ""
+        return _decode_key(fd)
     finally:
         termios.tcsetattr(fd, termios.TCSADRAIN, old)
+
+
+def read_key_waiting(timeout: float) -> str:
+    """Como `read_key_tty`, pero "" si no se pulsa nada en `timeout` segundos.
+
+    Va dentro de `keys_without_echo`: no cambia el modo de la terminal, porque al hacerlo
+    (`tty.setcbreak`) se tiran las teclas que llegaron mientras se dibujaba.
+    """
+    if msvcrt is not None and sys.platform == "win32":
+        return _read_key_windows(timeout)
+    if termios is None:
+        return "ESC"
+    fd = sys.stdin.fileno()
+    if not select.select([fd], [], [], timeout)[0]:
+        return ""
+    return _decode_key(fd)
+
+
+def _decode_key(fd: int) -> str:
+    """Lee y traduce una tecla de `fd`, que ya está en modo cbreak."""
+    ch = os.read(fd, 1)
+    if not ch:
+        return "ESC"
+    if ch in (b"\r", b"\n"):
+        return "ENTER"
+    if ch == b"\x03":
+        return "CTRL_C"
+    if ch in (b"\x7f", b"\x08"):
+        return "BACKSPACE"
+    if ch == b"\x1b":
+        # Esperar brevemente para distinguir Esc suelto de secuencia de flechas (\x1b[A).
+        if not select.select([fd], [], [], 0.03)[0]:
+            return "ESC"
+        nxt = os.read(fd, 1)
+        if nxt in (b"[", b"O") and select.select([fd], [], [], 0.03)[0]:
+            code = os.read(fd, 1)
+            arrows = {b"A": "UP", b"B": "DOWN", b"C": "RIGHT", b"D": "LEFT"}
+            if code in arrows:
+                return arrows[code]
+            if code == b"H":
+                return "HOME"
+            if code == b"F":
+                return "END"
+            # Descartar secuencias extendidas (PgUp/Del: \x1b[5~)
+            while select.select([fd], [], [], 0.005)[0]:
+                if os.read(fd, 1) in (b"~", b"A", b"B", b"C", b"D"):
+                    break
+        return "ESC"
+    return ch.decode("utf-8", errors="ignore")  # `ignore` nunca lanza: bytes sueltos -> ""
 
 
 def _clipboard_commands() -> tuple[tuple[str, list[str]], ...]:
@@ -392,11 +450,15 @@ class TerminalUI:
         allow_left_right: bool = False,
         footer: str = "↑/↓ mover · Enter elegir · número/atajo · Esc volver",
         prompt_text: str = "  Opción: ",
+        width: int | None = None,
+        animation: SideAnimation | None = None,
     ) -> tuple[str | None, str]:
         """Muestra una lista navegable con flechas (o prompt de texto en modo no interactivo).
 
         Devuelve `(valor_elegido, accion)`; `accion` es `'ENTER'`, `'LEFT'`, `'RIGHT'` o `'ESC'`
-        (o `'RAW'` si en modo texto se escribió algo que no es ninguna opción).
+        (o `'RAW'` si en modo texto se escribió algo que no es ninguna opción). `width` fija el
+        ancho del recuadro; `animation` se redibuja a la derecha mientras se espera una tecla
+        (solo en una terminal real).
         """
         selectable_idxs = [i for i, it in enumerate(items) if it.selectable]
         if not selectable_idxs:
@@ -424,51 +486,68 @@ class TerminalUI:
         idx = selectable_idxs[pos]
         read_fn = self._key_fn or read_key_tty
         hide_cursor = self._key_fn is None
+        if not self.real_terminal:
+            animation = None
         if hide_cursor:
             sys.stdout.write("\x1b[?25l")
             sys.stdout.flush()
+        # Al animar, la terminal se queda en cbreak todo el rato: si no, se perderían teclas.
+        held = keys_without_echo() if animation is not None else nullcontext()
         try:
-            while True:
-                idx = selectable_idxs[pos]
-                w = self.box_width()
-                inner = w - 4
-                frame: list[str] = []
-                for box in header_boxes or []:
-                    frame.extend(box)
-                rows = [
-                    self._format_interactive_item(it, i == idx, inner) for i, it in enumerate(items)
-                ]
-                frame.extend(self.render_box(title, rows, width=w, footer=footer))
-                if preview_fn is not None:
-                    frame.extend(preview_fn(items[idx], w))
-                self.clear()
-                self.emit_lines(frame)
+            with held:
+                while True:
+                    idx = selectable_idxs[pos]
+                    w = width or self.box_width()
+                    inner = w - 4
+                    frame: list[str] = []
+                    for box in header_boxes or []:
+                        frame.extend(box)
+                    rows = [
+                        self._format_interactive_item(it, i == idx, inner)
+                        for i, it in enumerate(items)
+                    ]
+                    frame.extend(self.render_box(title, rows, width=w, footer=footer))
+                    if preview_fn is not None:
+                        frame.extend(preview_fn(items[idx], w))
+                    self.clear()
+                    self.emit_lines(frame)
 
-                key = read_fn()
-                if key == "UP":
-                    pos = (pos - 1) % len(selectable_idxs)
-                elif key == "DOWN":
-                    pos = (pos + 1) % len(selectable_idxs)
-                elif key == "HOME":
-                    pos = 0
-                elif key == "END":
-                    pos = len(selectable_idxs) - 1
-                elif key in ("ENTER", " "):
-                    return items[idx].value, "ENTER"
-                elif allow_left_right and key in ("LEFT", "RIGHT"):
-                    return items[idx].value, key
-                elif key in ("ESC", "CTRL_C"):
-                    return cancel_value, "ESC"
-                elif len(key) == 1:
-                    low = key.lower()
-                    for i in selectable_idxs:
-                        it = items[i]
-                        if it.key is not None and low == it.key.lower():
-                            return it.value, "ENTER"
+                    key = read_fn() if animation is None else self._animate(animation, len(frame))
+                    if key == "UP":
+                        pos = (pos - 1) % len(selectable_idxs)
+                    elif key == "DOWN":
+                        pos = (pos + 1) % len(selectable_idxs)
+                    elif key == "HOME":
+                        pos = 0
+                    elif key == "END":
+                        pos = len(selectable_idxs) - 1
+                    elif key in ("ENTER", " "):
+                        return items[idx].value, "ENTER"
+                    elif allow_left_right and key in ("LEFT", "RIGHT"):
+                        return items[idx].value, key
+                    elif key in ("ESC", "CTRL_C"):
+                        return cancel_value, "ESC"
+                    elif len(key) == 1:
+                        low = key.lower()
+                        for i in selectable_idxs:
+                            it = items[i]
+                            if it.key is not None and low == it.key.lower():
+                                return it.value, "ENTER"
         finally:
             if hide_cursor:
                 sys.stdout.write("\x1b[?25h")
                 sys.stdout.flush()
+
+    def _animate(self, animation: SideAnimation, menu_lines: int) -> str:
+        """Redibuja `animation` hasta que se pulse una tecla y la devuelve."""
+        while True:
+            seq = animation.draw(menu_lines)
+            if seq:
+                sys.stdout.write(seq)
+                sys.stdout.flush()
+            key = read_key_waiting(animation.interval)
+            if key:
+                return key
 
     def _format_plain_item(self, item: MenuItem) -> str:
         """Opción en modo texto: `[tecla] etiqueta  (pista)`."""

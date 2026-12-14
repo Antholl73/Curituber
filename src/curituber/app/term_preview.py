@@ -166,11 +166,12 @@ def render_ascii(rgba: np.ndarray) -> list[str]:
     return ["".join(_ASCII_RAMP[i] for i in row) for row in idx]
 
 
-def kitty_image(png: bytes, cols: int, rows: int) -> str:
+def kitty_image(png: bytes, cols: int, rows: int, image_id: int | None = None) -> str:
     """Secuencia del protocolo de kitty que coloca un PNG en `cols × rows` celdas.
 
     `q=2` evita que la terminal conteste (la respuesta acabaría escrita en la ruta) y `C=1`
-    deja el cursor donde estaba.
+    deja el cursor donde estaba. Con `image_id`, la imagen sustituye a la anterior de ese id en
+    el mismo sitio (así se anima sin borrar antes y sin parpadeo).
     """
     import base64
 
@@ -179,7 +180,8 @@ def kitty_image(png: bytes, cols: int, rows: int) -> str:
     out: list[str] = []
     for i, chunk in enumerate(chunks):
         more = 1 if i < len(chunks) - 1 else 0
-        head = f"a=T,f=100,q=2,C=1,c={cols},r={rows},m={more}" if i == 0 else f"m={more}"
+        ident = f"i={image_id},p=1," if image_id is not None else ""
+        head = f"a=T,f=100,q=2,C=1,{ident}c={cols},r={rows},m={more}" if i == 0 else f"m={more}"
         out.append(f"\x1b_G{head};{chunk}\x1b\\")
     return "".join(out)
 

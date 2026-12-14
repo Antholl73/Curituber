@@ -137,7 +137,7 @@ class MenuBase:
             extras.append(f"{info.view_count} vistas")
         return f"{info.name} ({', '.join(extras)})"
 
-    def _status_box(self) -> list[str]:
+    def _status_box(self, width: int | None = None) -> list[str]:
         """Recuadro de cabecera: avatar activo, ajustes en vivo, sistema y aviso."""
         n_av, total_mb, _ = cache_summary(self.cache_dir)
         s = self.settings
@@ -163,7 +163,7 @@ class MenuBase:
             else:
                 tag = self._ui.err("✗")
             lines.extend(("---", f"{tag} {msg}"))
-        return self._ui.render_box("CURITUBER · Avatar 3D en tiempo real", lines)
+        return self._ui.render_box("CURITUBER · Avatar 3D en tiempo real", lines, width=width)
 
     def _launch_avatar(self, glb: Path | None) -> None:
         """Inicia el modo en vivo con `glb` (o el maniquí) y resume FPS y RAM."""

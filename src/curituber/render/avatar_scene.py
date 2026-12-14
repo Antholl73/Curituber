@@ -185,7 +185,16 @@ class SkinnedAvatarRenderer:
         self._cam_target[0], self._cam_target[1], self._cam_target[2] = 0.0, target_y, 0.0
         view = look_at_mat4(self._cam_eye, self._cam_target, self._cam_up)
         proj = perspective_mat4(42.0, aspect, 0.1, 30.0)
+        self.render_view(pose, view, proj)
 
+    def render_view(
+        self,
+        pose: AvatarPose,
+        view: np.ndarray,
+        proj: np.ndarray,
+        model: np.ndarray | None = None,
+    ) -> None:
+        """Renderiza con cámara propia; `model` (4×4) gira o mueve el avatar entero (luz fija)."""
         if self._asset is None:
             return
         compute_skin_matrices(
@@ -196,6 +205,8 @@ class SkinnedAvatarRenderer:
             trans_buf=self._trans_buf,
             scale_buf=self._scale_buf,
         )
+        if model is not None:  # Matrices traspuestas (column-major): (M·S)ᵀ = Sᵀ·Mᵀ
+            np.matmul(self._joint_mats, model.T.astype(np.float32), out=self._joint_mats)
         self._prog["u_view"].write(np.ascontiguousarray(view.T, dtype=np.float32).tobytes())
         self._prog["u_proj"].write(np.ascontiguousarray(proj.T, dtype=np.float32).tobytes())
         self._prog["u_joints"].write(

@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 
-from curituber.app.term_caps import detect_preview_mode, terminal_info
+from curituber.app.term_caps import TermInfo, detect_preview_mode, terminal_info
 from curituber.app.term_preview import (
     PREVIEW_MAX_ROWS,
     PreviewLayout,
@@ -54,6 +54,40 @@ def _load_rgba(path: Path) -> tuple[Image.Image, tuple[int, int]]:
     return image, size
 
 
+def encode_image(
+    image: Image.Image,
+    lay: PreviewLayout,
+    mode: str,
+    term: TermInfo,
+    *,
+    kitty_id: int | None = None,
+    erase: bool = False,
+) -> tuple[tuple[str, ...], str]:
+    """Imagen lista para la terminal en `lay.cols × lay.rows` celdas: (filas de texto, gráfico).
+
+    En modo texto (cuadrantes o ASCII) solo hay filas; con kitty o sixel, solo la secuencia
+    gráfica. `kitty_id` y `erase` sirven para animar: cada fotograma tapa el anterior.
+    """
+    from PIL import Image as PILImage
+
+    lanczos = PILImage.Resampling.LANCZOS
+    if mode == "ascii":
+        px = np.asarray(image.resize((lay.cols, lay.rows), lanczos), dtype=np.uint8)
+        return tuple(render_ascii(px)), ""
+    if mode in ("kitty", "sixel"):
+        cw, ch = (term.cell_w, term.cell_h) if term.cell_w else (10, 20)
+        small = image.resize((lay.cols * cw, lay.rows * ch), lanczos)
+        if mode == "kitty":
+            buf = BytesIO()
+            small.save(buf, format="PNG")
+            return (), kitty_image(buf.getvalue(), lay.cols, lay.rows, kitty_id)
+        from curituber.app.term_sixel import encode_sixel
+
+        return (), encode_sixel(np.asarray(small, dtype=np.uint8), erase=erase)
+    px = np.asarray(image.resize((lay.cols * 2, lay.rows * 2), lanczos), dtype=np.uint8)
+    return tuple(render_blocks(px, truecolor=mode == "truecolor")), ""
+
+
 class PreviewPanel:
     """Vista previa a la derecha del texto, con el mejor modo que admita la terminal."""
 
@@ -80,33 +114,12 @@ class PreviewPanel:
         key = (path, path.stat().st_mtime)
         if key in self._cache:
             return self._cache[key]
-        from PIL import Image as PILImage
-
         image, size = _load_rgba(path)
         frame = self.frame or PreviewLayout(0, 0, 1, 1)
-        graphic = self.mode in ("kitty", "sixel")
-        aspect = self.term.cell_aspect if graphic else 2.0
+        aspect = self.term.cell_aspect if self.mode in ("kitty", "sixel") else 2.0
         lay = fit_in_frame(image.width, image.height, frame, aspect)
-        lanczos = PILImage.Resampling.LANCZOS
-        if self.mode == "ascii":
-            px = np.asarray(image.resize((lay.cols, lay.rows), lanczos), dtype=np.uint8)
-            out = RenderedPreview(size, lay.cols, lay.rows, lines=tuple(render_ascii(px)))
-        elif graphic:
-            cw, ch = (self.term.cell_w, self.term.cell_h) if self.term.cell_w else (10, 20)
-            small = image.resize((lay.cols * cw, lay.rows * ch), lanczos)
-            if self.mode == "kitty":
-                buf = BytesIO()
-                small.save(buf, format="PNG")
-                seq = kitty_image(buf.getvalue(), lay.cols, lay.rows)
-            else:
-                from curituber.app.term_sixel import encode_sixel
-
-                seq = encode_sixel(np.asarray(small, dtype=np.uint8))
-            out = RenderedPreview(size, lay.cols, lay.rows, graphic=seq)
-        else:
-            px = np.asarray(image.resize((lay.cols * 2, lay.rows * 2), lanczos), dtype=np.uint8)
-            lines = render_blocks(px, truecolor=self.mode == "truecolor")
-            out = RenderedPreview(size, lay.cols, lay.rows, lines=tuple(lines))
+        lines, seq = encode_image(image, lay, self.mode, self.term)
+        out = RenderedPreview(size, lay.cols, lay.rows, lines=lines, graphic=seq)
         self._cache[key] = out
         return out
 

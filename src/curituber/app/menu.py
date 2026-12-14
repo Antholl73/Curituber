@@ -12,6 +12,7 @@ from pathlib import Path
 from curituber.app.menu_avatars import AvatarScreens
 from curituber.app.menu_base import MenuSettings, clean_user_path, find_index
 from curituber.app.menu_setup import SetupScreens
+from curituber.app.model_spin import MenuSpin
 from curituber.app.tui import MenuItem, menu_section
 from curituber.avatar.catalog import cache_summary
 
@@ -36,6 +37,13 @@ class TerminalMenu(AvatarScreens, SetupScreens):
 
     def run(self) -> int:
         """Bucle del menú principal: muestra las opciones y ejecuta la elegida."""
+        spin = MenuSpin(self._ui, self.cache_dir)  # Avatar actual girando a la derecha
+        try:
+            return self._main_loop(spin)
+        finally:
+            spin.close()
+
+    def _main_loop(self, spin: MenuSpin) -> int:
         actions: dict[str, Callable[[], None]] = {
             "live": self.action_run_live,
             "avatars": self.action_my_avatars,
@@ -88,14 +96,19 @@ class TerminalMenu(AvatarScreens, SetupScreens):
                 menu_section("---"),
                 MenuItem("exit", "Salir", key="0"),
             ]
+            status_lines = len(self._status_box())  # El alto no depende del ancho
+            shown = spin.panel_for(self.settings.active_glb, status_lines + len(main_items) + 2)
+            width = shown[1] if shown else None
             choice, _ = self._ui.select(
                 "Menú principal",
                 main_items,
-                header_boxes=[self._status_box()],
+                header_boxes=[self._status_box(width)],
                 initial=find_index(main_items, cur_val),
                 cancel_value="exit" if self._ui.interactive else None,
                 footer="↑/↓ mover · Enter elegir · 0-7 atajo · Esc salir",
                 prompt_text="  Opción [0-7]: ",
+                width=width,
+                animation=shown[0] if shown else None,
             )
             if choice in ("exit", "q", "salir"):
                 self._ui.clear()

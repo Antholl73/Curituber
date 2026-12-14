@@ -20,8 +20,12 @@ def _rle(codes: np.ndarray) -> str:
     return "".join(parts)
 
 
-def encode_sixel(rgba: np.ndarray, *, colors: int = 128) -> str:
-    """Imagen RGBA → secuencia sixel; lo transparente no se pinta (se ve el fondo)."""
+def encode_sixel(rgba: np.ndarray, *, colors: int = 128, erase: bool = False) -> str:
+    """Imagen RGBA → secuencia sixel; lo transparente no se pinta (se ve lo que hubiera).
+
+    Con `erase`, lo transparente se pinta del color de fondo de la terminal: así un fotograma
+    tapa del todo al anterior al animar.
+    """
     from PIL import Image
 
     h, w = rgba.shape[:2]
@@ -33,7 +37,7 @@ def encode_sixel(rgba: np.ndarray, *, colors: int = 128) -> str:
     index[~solid] = -1
     palette = np.asarray(quant.getpalette() or [], dtype=np.int32).reshape(-1, 3)
 
-    out = [f'\x1bP0;1;0q"1;1;{w};{h}']
+    out = [f'\x1bP0;{0 if erase else 1};0q"1;1;{w};{h}']
     used = np.unique(index[index >= 0])
     for c in used.tolist():
         r, g, b = (palette[c] * 100 + 127) // 255
