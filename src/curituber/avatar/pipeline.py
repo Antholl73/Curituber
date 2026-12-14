@@ -91,13 +91,25 @@ def _describe(glb_path: Path, started: float, *, cached: bool) -> AvatarBuildRes
     )
 
 
+class ImporterError(RuntimeError):
+    """Falló el subproceso de importación; `details` guarda toda su salida (con la traza)."""
+
+    def __init__(self, message: str, details: str = "") -> None:
+        super().__init__(message)
+        self.details = details
+
+
 def _run_worker(cmd: list[str]) -> None:
     try:
         subprocess.run(cmd, check=True, capture_output=True, text=True)
     except subprocess.CalledProcessError as exc:
-        detail = (exc.stderr or exc.stdout or "").strip().splitlines()
-        reason = detail[-1] if detail else f"código de salida {exc.returncode}"
-        raise RuntimeError(f"Error en el importador: {reason}") from exc
+        output = "\n".join(part for part in (exc.stdout, exc.stderr) if part).strip()
+        lines = output.splitlines()
+        if exc.returncode == -9:  # El sistema lo mató: casi siempre por falta de memoria
+            reason = "el sistema cerró el proceso de golpe (SIGKILL, ¿sin memoria?)"
+        else:
+            reason = lines[-1] if lines else f"código de salida {exc.returncode}"
+        raise ImporterError(f"Error en el importador: {reason}", output) from exc
 
 
 def build_or_load_avatar(

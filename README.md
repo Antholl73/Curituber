@@ -245,7 +245,7 @@ La forma más fácil de usar Curituber es abrir su menú en terminal:
 1. **(Opcional) Crea tu hoja de 4 vistas:** entra a **`[4] Prompts para hojas IA`**, copia una plantilla con `Enter` y pégala junto a tu personaje en tu IA de imágenes favorita.
 2. **Importa tu personaje:** entra a **`[3] Importar nuevo personaje`** → arrastra tu imagen PNG/JPG/WEBP desde el gestor de archivos y suéltala en la terminal, o escribe o pega su ruta (`Tab` completa carpetas y archivos) y pulsa `Enter` (también vale un `.glb` riggeado).
    - Da igual cómo escriba la ruta tu terminal al soltar el archivo: entre comillas, con `\ ` delante de los espacios, como `file:///...` con `%20` y acentos codificados o con un espacio al final. Si el archivo no existe o no es una imagen admitida, te dice por qué y vuelve a pedirla.
-   - En cuanto la ruta apunta a una imagen válida (al soltarla o al dejar de escribir), aparece a la derecha una **vista previa pequeña**, sin pulsar `Enter`; debajo se ve el nombre, el tamaño y, si no sirve, por qué. `Enter` la usa y `Esc` vuelve. La imagen se ve nítida en terminales con protocolo de kitty o sixel (kitty, WezTerm, Ghostty, Konsole, foot…); en las demás (Alacritty, por ejemplo) se dibuja con bloques de color de 2×2 píxeles por letra, así que se nota algo pixelada, y sin color, con caracteres ASCII. Si la terminal es demasiado estrecha no se muestra. Para forzar un modo: `CURITUBER_PREVIEW=kitty|sixel|truecolor|256|ascii|off`. En Windows la vista previa sale tras pulsar `Enter`.
+   - La pantalla es compacta: a la izquierda las instrucciones, la ruta (`› ...`) y, debajo, si sirve (`✓ nombre · tamaño`) o por qué no; a la derecha, a la misma altura, una **vista previa pequeña** que aparece sola en cuanto la ruta apunta a una imagen válida (al soltarla o al dejar de escribir), sin pulsar `Enter`. `Enter` la usa, `Esc` vuelve y `Tab` completa la ruta. La imagen se ve nítida en terminales con protocolo de kitty o sixel (kitty, WezTerm, Ghostty, Konsole, foot…); en las demás (Alacritty, por ejemplo) se dibuja con bloques de color de 2×2 píxeles por letra, así que se nota algo pixelada, y sin color, con caracteres ASCII. Si la terminal es demasiado estrecha no se muestra. Para forzar un modo: `CURITUBER_PREVIEW=kitty|sixel|truecolor|256|ascii|off`. En Windows la vista previa sale tras pulsar `Enter`.
    - Si una articulación, dedo, ojo o la boca necesita ajuste, puedes corregirlo desde **`[2] Mis avatares` → `Editar puntos`** (pulsa `M` en el editor para cambiar entre Cuerpo, Manos y Cara). En Cara, los ojos y la boca tienen un recuadro con un punto en el centro: arrastra el punto para moverlo y las asas del borde para ajustar su tamaño; así el personaje parpadea y mueve la boca sobre el mismo modelo, sin imágenes extra.
 3. **Elige tu encuadre y cámara:** entra a **`[5] Configurar cámara y vista`** si quieres elegir webcam manualmente (por defecto autodetecta tu cámara física) y pon **Encuadre** en `stream (abdomen arriba)` si vas a grabar/stremear sentado.
 4. **Inicia en vivo:** elige **`[1] Iniciar avatar en vivo`** y pulsa `C` mirando al frente para calibrar tu postura neutra.
@@ -365,6 +365,17 @@ uv run curituber avatar --headless --frames 60 --profile
 ---
 
 ## Problemas frecuentes
+
+**Si algo falla, Curituber te lo explica en palabras claras** (qué pasó y qué puedes hacer) en vez de
+un error técnico. Desde esa pantalla del menú puedes:
+
+- **Copiar el error para pasárselo a una IA:** copia al portapapeles una pregunta ya escrita junto con
+  el error original completo; pégala en tu IA (ChatGPT, Claude, Gemini…) para que te diga qué falta.
+- **Ver el error original:** lo muestra entero en la terminal para seleccionarlo y copiarlo a mano.
+
+El error original también queda guardado en `cache/logs/ultimo_error.txt` (o en
+`$CURITUBER_CACHE_DIR/logs/`). En la línea de comandos verás la explicación; añade `--debug` antes del
+subcomando para ver también el error original, por ejemplo `uv run curituber --debug import-avatar foto.png`.
 
 **`Could not load library libcudnn...`, `libcudnn.so.9: cannot open shared object file` o `cudnn64_9.dll` no encontrada**
 Falta cuDNN 9 para CUDA 13. Lo más fácil es `uv sync --extra cuda`; o instálalo en el sistema

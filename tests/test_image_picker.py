@@ -101,14 +101,14 @@ def test_dropped_path_without_file_on_disk_and_windows_quotes(tmp_path: Path) ->
 
 
 def test_image_path_problem_explains_what_is_wrong(tmp_path: Path) -> None:
-    assert "No existe" in (image_path_problem(tmp_path / "falta.png") or "")
+    assert image_path_problem(tmp_path / "falta.png") == "No existe ese archivo."
     assert "carpeta" in (image_path_problem(tmp_path) or "")
     text = tmp_path / "notas.txt"
     text.write_text("hola")
     assert "no admitido (.txt)" in (image_path_problem(text) or "")
     fake = tmp_path / "falsa.png"
     fake.write_bytes(b"esto no es un png")
-    assert "no es una imagen" in (image_path_problem(fake) or "")
+    assert "No es una imagen válida" in (image_path_problem(fake) or "")
     for suffix in (".png", ".jpg", ".jpeg", ".webp", ".PNG"):
         good = tmp_path / f"ok{suffix}"
         Image.new("RGB", (8, 8), (1, 2, 3)).save(
@@ -296,7 +296,7 @@ def test_pick_image_retries_with_a_clear_message(accented_image: Path, tmp_path:
     got = pick_image(ui, title="Importar", intro=["Suelta la imagen"], prompt="Ruta: ")
     assert got == accented_image
     text = "\n".join(lines)
-    assert "No existe el archivo: /no/existe.png" in text
+    assert "No existe ese archivo." in text and "Ruta: /no/existe.png" in text
     assert "Formato no admitido (.txt)" in text
 
     # Enter vacío vuelve sin elegir nada.

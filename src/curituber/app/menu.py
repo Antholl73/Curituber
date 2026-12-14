@@ -17,6 +17,17 @@ from curituber.avatar.catalog import cache_summary
 
 __all__ = ["MenuSettings", "TerminalMenu", "clean_user_path", "run_menu"]
 
+# Título del aviso de error según la opción del menú que falló.
+_ERROR_TITLES = {
+    "live": "No se pudo iniciar el modo en vivo",
+    "avatars": "Algo falló en Mis avatares",
+    "import": "No se pudo importar el personaje",
+    "prompts": "No se pudo copiar el prompt",
+    "config": "Algo falló al configurar",
+    "stream": "Algo falló en la guía de streaming",
+    "tools": "Falló el diagnóstico o la descarga de modelos",
+}
+
 
 class TerminalMenu(AvatarScreens, SetupScreens):
     """Interfaz TUI organizada por secciones con soporte Linux, Windows y macOS."""
@@ -99,8 +110,10 @@ class TerminalMenu(AvatarScreens, SetupScreens):
                 continue
             try:
                 action()
+            except KeyboardInterrupt:
+                self._set_status("warn", "Cancelado con Ctrl+C.")
             except Exception as exc:  # noqa: BLE001 - un fallo en una opción no cierra el menú
-                self._set_status("err", f"Error: {exc}")
+                self._report_error(exc, _ERROR_TITLES.get(choice, "Algo salió mal"))
 
 
 def run_menu(

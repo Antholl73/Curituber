@@ -15,6 +15,7 @@ import numpy as np
 
 from curituber.app.term_caps import detect_preview_mode, terminal_info
 from curituber.app.term_preview import (
+    PREVIEW_MAX_ROWS,
     PreviewLayout,
     fit_in_frame,
     kitty_image,
@@ -56,13 +57,17 @@ def _load_rgba(path: Path) -> tuple[Image.Image, tuple[int, int]]:
 class PreviewPanel:
     """Vista previa a la derecha del texto, con el mejor modo que admita la terminal."""
 
-    def __init__(self, ui: TerminalUI) -> None:
+    def __init__(self, ui: TerminalUI, *, max_rows: int = PREVIEW_MAX_ROWS) -> None:
         self._ui = ui
         self.mode = detect_preview_mode(use_color=ui.use_color) if ui.real_terminal else "off"
         self.term = terminal_info()
         if self.mode == "sixel" and self.term.cell_w <= 0:
             self.mode = "truecolor"  # Sin el tamaño en píxeles de la celda no encajaría
-        self.frame = None if self.mode == "off" else preview_frame(self.term.cols, self.term.rows)
+        self.frame = (
+            None
+            if self.mode == "off"
+            else preview_frame(self.term.cols, self.term.rows, max_rows=max_rows)
+        )
         self._cache: dict[tuple[Path, float], RenderedPreview] = {}
         self._shown = False
 

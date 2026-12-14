@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 from pathlib import Path
+import sys
 
 from curituber.assets.models import MODEL_SPECS, ensure_models
 from curituber.avatar import build_or_load_avatar, propose_points, store_points
@@ -62,6 +63,11 @@ def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="curituber",
         description="Curituber: character swap 3D ligero en tiempo real.",
+    )
+    parser.add_argument(
+        "--debug",
+        action="store_true",
+        help="Si algo falla, muestra el error original completo (además de la explicación).",
     )
     sub = parser.add_subparsers(dest="command", required=False)
 
@@ -232,11 +238,40 @@ def _parse_devices(args: argparse.Namespace) -> tuple[int | str, int | str | Non
     return device, mic_dev
 
 
-def main(argv: list[str] | None = None) -> int:
-    """Punto de entrada de `curituber`; sin subcomando abre el menú interactivo."""
-    parser = _build_parser()
-    args = parser.parse_args(argv)
+# Título del aviso de error según el subcomando.
+_ERROR_TITLES = {
+    "download-models": "No se pudieron descargar los modelos",
+    "import-avatar": "No se pudo importar el personaje",
+    "track": "No se pudo iniciar el seguimiento",
+    "avatar": "No se pudo iniciar el avatar en vivo",
+    "switch": "No se pudo cambiar de avatar",
+    "stream-setup": "No se pudo preparar la guía de streaming",
+}
 
+
+def main(argv: list[str] | None = None) -> int:
+    """Punto de entrada de `curituber`; sin subcomando abre el menú interactivo.
+
+    Los errores se explican en palabras claras; `--debug` añade el error original, que además
+    queda guardado en `cache/logs/ultimo_error.txt`.
+    """
+    args = _build_parser().parse_args(argv)
+    try:
+        return _run_command(args)
+    except KeyboardInterrupt:
+        print("\nCancelado.", file=sys.stderr)
+        return 130
+    except Exception as exc:  # noqa: BLE001 - se explica y se guarda en vez de un traceback
+        from curituber.app.friendly_errors import explain, print_cli_error, save_details
+
+        title = _ERROR_TITLES.get(args.command or "menu", "Curituber se detuvo por un error")
+        report = explain(exc, title=title, action=f"curituber {args.command or 'menu'}")
+        print_cli_error(report, save_details(report), debug=args.debug)
+        return 1
+
+
+def _run_command(args: argparse.Namespace) -> int:
+    """Ejecuta el subcomando ya interpretado."""
     if args.command in (None, "menu"):
         from curituber.app.menu import run_menu
 
