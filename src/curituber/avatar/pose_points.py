@@ -76,11 +76,18 @@ HAND_POINT_MAP: dict[str, tuple[str, str, str]] = {
 HAND_EDITABLE_POINTS: tuple[str, ...] = tuple(HAND_POINT_MAP)
 
 
-# Punto facial opcional (editable en zoom Cara; None guardado = sin boca).
+# Rasgos de la cara (editables en el modo Cara). Cada uno es un recuadro: el punto marca su centro
+# y el tamaño se guarda aparte con la clave `"<nombre> tam"` (medio ancho y medio alto, en
+# fracciones de la imagen). Un punto guardado como `None` es "este personaje no lo tiene".
+# "izq/der" es el lado del personaje, como en el cuerpo.
 FACE_POINT_MAP: dict[str, str] = {
+    "ojo izq": "eye_l",
+    "ojo der": "eye_r",
     "boca": "mouth",
 }
 FACE_EDITABLE_POINTS: tuple[str, ...] = tuple(FACE_POINT_MAP)
+SIZE_SUFFIX = " tam"
+FACE_SIZE_KEYS: tuple[str, ...] = tuple(f"{n}{SIZE_SUFFIX}" for n in FACE_EDITABLE_POINTS)
 
 Box = tuple[float, float, float, float]
 # Nombre -> (x, y) en [0..1] de la imagen original, o None si el punto no se ve.
@@ -104,7 +111,7 @@ def load_points(path: Path) -> ManualPoints | None:
         name: None if raw.get(name) is None else (float(raw[name][0]), float(raw[name][1]))
         for name in EDITABLE_POINTS
     }
-    for name in (*HAND_EDITABLE_POINTS, *FACE_EDITABLE_POINTS):
+    for name in (*HAND_EDITABLE_POINTS, *FACE_EDITABLE_POINTS, *FACE_SIZE_KEYS):
         if name in raw:
             val = raw[name]
             loaded[name] = None if val is None else (float(val[0]), float(val[1]))
@@ -187,3 +194,20 @@ def face_points_in_crop(
         for key, fname in FACE_POINT_MAP.items()
         if key in manual
     }
+
+
+def face_sizes_in_crop(
+    manual: ManualPoints | None, crop_box: Box
+) -> dict[str, tuple[float, float]]:
+    """Medio ancho y medio alto de los recuadros de la cara, como fracción del recorte frontal."""
+    if not manual or not _usable_box(crop_box):
+        return {}
+    out: dict[str, tuple[float, float]] = {}
+    for key, fname in FACE_POINT_MAP.items():
+        size = manual.get(f"{key}{SIZE_SUFFIX}")
+        if size is not None:
+            out[fname] = (
+                float(np.clip(size[0] / crop_box[2], 0.002, 0.5)),
+                float(np.clip(size[1] / crop_box[3], 0.002, 0.5)),
+            )
+    return out

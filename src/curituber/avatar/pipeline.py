@@ -20,9 +20,16 @@ from curituber.avatar.glb_writer import (
     has_mouth_from_info,
     read_glb_info,
 )
-from curituber.avatar.pose_points import ManualPoints, load_points, points_path, save_points
+from curituber.avatar.pose_points import (
+    FACE_EDITABLE_POINTS,
+    SIZE_SUFFIX,
+    ManualPoints,
+    load_points,
+    points_path,
+    save_points,
+)
 
-PIPELINE_VERSION = "oneshot-v22"
+PIPELINE_VERSION = "oneshot-v24"
 
 
 @dataclass(frozen=True)
@@ -172,17 +179,10 @@ def build_or_load_avatar(
     return _describe(target_glb, t0, cached=False)
 
 
-def propose_points(
-    image_path: Path,
-    *,
-    cache_dir: Path | None = None,
-    models_dir: Path | None = None,
-    isolate_process: bool = True,
+def _detect_points(
+    image_path: Path, *, models_dir: Path | None, isolate_process: bool
 ) -> ManualPoints:
-    """Puntos guardados de la imagen o, si no hay, los que detecta RTMPose."""
-    saved = load_points(points_path(image_path, cache_dir))
-    if saved is not None:
-        return saved
+    """Puntos que detecta la IA en la imagen (cuerpo, manos, ojos y boca)."""
     if isolate_process:
         with tempfile.TemporaryDirectory() as tmp:
             out = Path(tmp) / "points.json"
@@ -195,6 +195,56 @@ def propose_points(
     from curituber.avatar.builder import find_points
 
     return find_points(image_path, models_dir=models_dir)
+
+
+def _face_is_complete(points: ManualPoints) -> bool:
+    """Cada rasgo de la cara está decidido y, si existe, trae su tamaño."""
+    return all(
+        n in points and (points[n] is None or f"{n}{SIZE_SUFFIX}" in points)
+        for n in FACE_EDITABLE_POINTS
+    )
+
+
+def _complete_face(saved: ManualPoints, detected: ManualPoints) -> ManualPoints:
+    """Añade a los puntos guardados los rasgos de la cara (y tamaños) que aún no tienen.
+
+    Los guardados antes de que existieran los recuadros de ojos no los traen: se proponen los
+    detectados para que el editor no los muestre como "ausentes". Lo ya decidido a mano no cambia.
+    """
+    merged = dict(saved)
+    for name in FACE_EDITABLE_POINTS:
+        size_key = f"{name}{SIZE_SUFFIX}"
+        if name not in merged and name in detected:
+            merged[name] = detected[name]
+        if merged.get(name) is not None and size_key not in merged and size_key in detected:
+            merged[size_key] = detected[size_key]
+    return merged
+
+
+def propose_points(
+    image_path: Path,
+    *,
+    cache_dir: Path | None = None,
+    models_dir: Path | None = None,
+    isolate_process: bool = True,
+) -> ManualPoints:
+    """Puntos guardados de la imagen o, si no hay, los que detecta RTMPose.
+
+    Si los guardados no incluyen algún ojo o algún tamaño de recuadro (se guardaron con una
+    versión anterior), esos se completan con la detección.
+    """
+    saved = load_points(points_path(image_path, cache_dir))
+    if saved is not None and _face_is_complete(saved):
+        return saved
+    if saved is None:
+        return _detect_points(image_path, models_dir=models_dir, isolate_process=isolate_process)
+    try:
+        detected = _detect_points(
+            image_path, models_dir=models_dir, isolate_process=isolate_process
+        )
+    except (RuntimeError, OSError, ValueError):
+        return saved  # Sin detección se abre el editor con lo guardado; los ojos se ponen a mano
+    return _complete_face(saved, detected)
 
 
 def store_points(image_path: Path, points: ManualPoints, cache_dir: Path | None = None) -> None:

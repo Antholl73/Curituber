@@ -12,6 +12,8 @@ import cv2
 import glfw
 import numpy as np
 
+from curituber.app.points_face import split_handle
+from curituber.app.points_face_draw import draw_face_boxes
 from curituber.app.points_model import PointsModel, ViewBox
 from curituber.avatar.pose_points import FACE_POINT_MAP, HAND_POINT_MAP, ManualPoints
 from curituber.render.video_quad import TexturedQuadRenderer
@@ -25,7 +27,7 @@ _MODE_LABELS = {
     "body": "Cuerpo",
     "left_hand": "Mano izq (11 pts)",
     "right_hand": "Mano der (11 pts)",
-    "face": "Cara (boca · clic der=ausente)",
+    "face": "Cara (ojos y boca · clic der=ausente)",
 }
 _BONES = (
     ("nariz", "menton"),
@@ -84,7 +86,7 @@ _HAND_EDGES = {"left_hand": _hand_edges("izq"), "right_hand": _hand_edges("der")
 _MODE_EDGES: dict[str, tuple[tuple[str, str], ...]] = {
     "body": _BONES,
     **_HAND_EDGES,
-    "face": (("nariz", "boca"), ("boca", "menton")),
+    "face": (("ojo der", "ojo izq"), ("nariz", "boca"), ("boca", "menton")),
 }
 
 
@@ -101,6 +103,8 @@ def _point_style(name: str, hidden: bool, mode: str) -> tuple[tuple[int, int, in
             return (255, 145, 45), 5
     if name == "boca":
         return (235, 85, 195), 6
+    if name in ("ojo izq", "ojo der"):
+        return (70, 215, 255), 6
     color = (40, 150, 255) if "izq" in name else (255, 75, 65)
     return color, 6 if zoom else 5
 
@@ -242,11 +246,19 @@ def _draw_status(
     )
     _draw_outlined_text(canvas, banner, (10, 22), 0.44)
     if model.grabbed is not None:
-        sub = f"Moviendo: {model.grabbed} (suelta clic para fijar)"
+        handle = split_handle(model.grabbed)
+        sub = (
+            f"Tamaño de {handle[0]} (suelta clic para fijar)"
+            if handle
+            else f"Moviendo: {model.grabbed} (suelta clic para fijar)"
+        )
         _draw_outlined_text(canvas, sub, (10, 44), 0.45, (110, 255, 255))
     elif pan_mode:
         sub = "Paneo activo (arrastra para mover vista)"
         _draw_outlined_text(canvas, sub, (10, 44), 0.45, (255, 230, 120))
+    elif hover_name is not None and split_handle(hover_name):
+        sub = f"Recuadro de {split_handle(hover_name)[0]} (arrastra el borde: ojo = de párpado a párpado)"
+        _draw_outlined_text(canvas, sub, (10, 44), 0.45, (255, 240, 120))
     elif hover_name is not None:
         if hover_name in model.hidden:
             tag = "oculto · clic=activar y mover"
@@ -271,15 +283,19 @@ def _render_view(
     rx, ry, rw, rh = rect
     vx, vy, vw, vh = view_box
 
-    def pixel(name: str) -> tuple[int, int]:
+    def to_px(point: tuple[float, float]) -> tuple[int, int]:
         """Coordenadas [0, 1] de la imagen -> píxel dentro del lienzo de la ventana."""
-        px, py = model.position[name]
         return (
-            rx + int(round(((px - vx) / max(1e-6, vw)) * (rw - 1))),
-            ry + int(round(((py - vy) / max(1e-6, vh)) * (rh - 1))),
+            rx + round(((point[0] - vx) / max(1e-6, vw)) * (rw - 1)),
+            ry + round(((point[1] - vy) / max(1e-6, vh)) * (rh - 1)),
         )
 
+    def pixel(name: str) -> tuple[int, int]:
+        return to_px(model.position[name])
+
     _draw_edges(canvas, model, pixel)
+    if model.mode == "face":
+        draw_face_boxes(canvas, model, to_px, hover_name)
     for name in model.active_points():
         _draw_point(canvas, model, name, pixel(name), hover_name)
     _draw_status(canvas, model, view_box, hover_name, pan_mode)

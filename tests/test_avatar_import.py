@@ -225,9 +225,42 @@ def test_saving_points_rebuilds_the_avatar_and_is_remembered(tmp_path: Path) -> 
     Image.new("RGB", (8, 8), "red").save(image)
     before = compute_avatar_cache_path(image, tmp_path)
     points = to_manual(_keypoints(), (0.0, 0.0, 1.0, 1.0))
+    points.update({"ojo izq": None, "ojo der": None, "boca": None})  # Cara ya decidida
     store_points(image, points, tmp_path)
     assert compute_avatar_cache_path(image, tmp_path) != before
     assert propose_points(image, cache_dir=tmp_path) == points
+
+
+def test_points_saved_before_the_eye_boxes_get_them_from_the_detection(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from curituber.avatar import pipeline
+
+    image = tmp_path / "hero.png"
+    Image.new("RGB", (8, 8), "red").save(image)
+    saved = to_manual(_keypoints(), (0.0, 0.0, 1.0, 1.0))
+    saved["boca"] = (0.5, 0.2)  # Decidida a mano, pero sin tamaño ni ojos (versión anterior)
+    store_points(image, saved, tmp_path)
+
+    detected = {
+        "ojo izq": (0.55, 0.1),
+        "ojo izq tam": (0.02, 0.01),
+        "ojo der": None,
+        "boca": (0.9, 0.9),  # Distinta de la guardada: no debe pisarla
+        "boca tam": (0.03, 0.012),
+        "nariz": (0.1, 0.1),
+    }
+    monkeypatch.setattr(pipeline, "_detect_points", lambda *a, **k: dict(detected))
+    merged = propose_points(image, cache_dir=tmp_path)
+    assert merged["boca"] == (0.5, 0.2) and merged["boca tam"] == (0.03, 0.012)
+    assert merged["ojo izq"] == (0.55, 0.1) and merged["ojo izq tam"] == (0.02, 0.01)
+    assert merged["ojo der"] is None and "ojo der tam" not in merged
+    assert merged["nariz"] == saved["nariz"]  # El cuerpo guardado no se toca
+
+    # Una vez guardados con los ojos, ya no se vuelve a detectar nada.
+    store_points(image, merged, tmp_path)
+    monkeypatch.setattr(pipeline, "_detect_points", lambda *a, **k: pytest.fail("no debe detectar"))
+    assert propose_points(image, cache_dir=tmp_path) == merged
 
 
 def test_editor_drags_one_point_and_right_click_hides_it() -> None:
@@ -250,6 +283,7 @@ def test_editor_hand_zoom_mode_edits_and_persists_finger_tips(tmp_path: Path) ->
     from curituber.avatar.pose_points import hand_guides_in_crop
 
     pts = to_manual(_keypoints(), (0.0, 0.0, 1.0, 1.0))
+    pts.update({"ojo izq": None, "ojo der": None, "boca": None})  # Cara ya decidida
     pts["indice izq"] = (0.82, 0.62)
     pts["base indice izq"] = (0.78, 0.59)
     pts["base pulgar izq"] = (0.76, 0.56)

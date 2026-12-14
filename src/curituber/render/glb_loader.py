@@ -43,6 +43,13 @@ class FaceRigMeta:
     mouth_box: tuple[float, float, float, float] | None = None
     chin_y: float = 1.45
     cavity_rgb: tuple[float, float, float] = (0.16, 0.05, 0.06)
+    # Cajas 3D (cx, cy, rx, ry) de los ojos del personaje (izq = x > 0); None = no parpadea.
+    eye_left_box: tuple[float, float, float, float] | None = None
+    eye_right_box: tuple[float, float, float, float] | None = None
+
+    @property
+    def has_eyes(self) -> bool:
+        return self.eye_left_box is not None or self.eye_right_box is not None
 
     @property
     def has_shader_face(self) -> bool:
@@ -68,11 +75,16 @@ def _parse_face_rig_meta(gltf: pygltflib.GLTF2) -> FaceRigMeta:
             return (float(val[0]), float(val[1]), float(val[2]), float(val[3]))
         return None
 
-    def _rgb(key: str, default: tuple[float, float, float]) -> tuple[float, float, float]:
-        val = raw.get(key)
+    def _rgb(
+        entry: dict, key: str, default: tuple[float, float, float]
+    ) -> tuple[float, float, float]:
+        val = entry.get(key)
         if isinstance(val, list) and len(val) == 3:
             return (float(val[0]), float(val[1]), float(val[2]))
         return default
+
+    eyes = raw.get("eyes") or {}
+    eye_l, eye_r = eyes.get("left") or {}, eyes.get("right") or {}
 
     mo = raw.get("mouth") or {}
     has_m = bool(mo.get("present", True))
@@ -82,7 +94,9 @@ def _parse_face_rig_meta(gltf: pygltflib.GLTF2) -> FaceRigMeta:
         mouth_radius_uv=_pair(mo, "radius"),
         mouth_box=_quad(mo, "box_m") if has_m else None,
         chin_y=float(raw.get("chin_y_m", 1.45)),
-        cavity_rgb=_rgb("cavity_rgb", (0.16, 0.05, 0.06)),
+        cavity_rgb=_rgb(raw, "cavity_rgb", (0.16, 0.05, 0.06)),
+        eye_left_box=_quad(eye_l, "box_m") if eye_l.get("present", False) else None,
+        eye_right_box=_quad(eye_r, "box_m") if eye_r.get("present", False) else None,
     )
 
 

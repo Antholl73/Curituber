@@ -33,6 +33,7 @@ from curituber.avatar.parts import L_ARM, R_ARM
 from curituber.avatar.pose_points import (
     CHIN_LANDMARK,
     HAND_POINT_MAP,
+    SIZE_SUFFIX,
     Box,
     ManualPoints,
     apply_manual,
@@ -405,10 +406,16 @@ def detect_points(
             pose_keypoints=pose,
             face_model_path=face_path if (face_path is not None and face_path.is_file()) else None,
         )
-        box = face_feats.mouth
-        extra_pts["boca"] = (
-            (bx + box.center_uv[0] * bw, by + box.center_uv[1] * bh) if box.present else None
-        )
+        for name, box in (
+            ("ojo izq", face_feats.eyes.left),
+            ("ojo der", face_feats.eyes.right),
+            ("boca", face_feats.mouth),
+        ):
+            extra_pts[name] = (
+                (bx + box.center_uv[0] * bw, by + box.center_uv[1] * bh) if box.present else None
+            )
+            if box.present:
+                extra_pts[f"{name}{SIZE_SUFFIX}"] = (box.radius_uv[0] * bw, box.radius_uv[1] * bh)
 
         key_by_role = {
             (side, fname, role): key for key, (side, fname, role) in HAND_POINT_MAP.items()

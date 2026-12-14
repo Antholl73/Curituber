@@ -108,7 +108,7 @@ def test_face_editor_mode_overrides_mouth_and_glb_skips_absent_jaw(tmp_path: Pat
     assert model.cycle_mode() == "left_hand"
     assert model.cycle_mode() == "right_hand"
     assert model.cycle_mode() == "face"
-    assert model.active_points() == ("nariz", "menton", "boca")
+    assert model.active_points() == ("nariz", "menton", "ojo izq", "ojo der", "boca")
     _, _, vw, vh = model.viewport(1.0)
     assert vw < 0.6 and vh < 0.6
 
@@ -179,8 +179,36 @@ def test_face_mode_works_when_mouth_was_saved_as_absent() -> None:
     assert model.result()["boca"] is None  # Sigue marcada como ausente al guardar
 
 
-def test_gpu_mouth_shader_animates_only_mouth_and_leaves_eyes_untouched(tmp_path: Path) -> None:
-    """Valida en GPU que solo se anima la boca (si existe) y los ojos nunca se alteran."""
+def _blank_pose(
+    *,
+    blink_l: float = 0.0,
+    blink_r: float = 0.0,
+    mouth_open: float = 0.0,
+    smile: float = 0.0,
+    gaze: tuple[float, float] = (0.0, 0.0),
+) -> AvatarPose:
+    return AvatarPose(
+        root_translation=np.zeros((3,), dtype=np.float32),
+        local_rotations={b: quat_identity() for b in CANONICAL_BONES},
+        mouth_open=mouth_open,
+        smile=smile,
+        blink_left=blink_l,
+        blink_right=blink_r,
+        gaze_xy=gaze,
+        left_hand_openness=1.0,
+        right_hand_openness=1.0,
+        lower_body_blend=0.0,
+    )
+
+
+def _changed_rows(a: np.ndarray, b: np.ndarray, threshold: int = 20) -> np.ndarray:
+    """Filas de la imagen donde `a` y `b` difieren más de `threshold`."""
+    diff = np.abs(a[:, :, :3].astype(int) - b[:, :, :3].astype(int)).max(axis=2)
+    return np.nonzero((diff > threshold).any(axis=1))[0]
+
+
+def test_gpu_face_shader_blinks_eyes_and_opens_mouth_independently(tmp_path: Path) -> None:
+    """En GPU, parpadear solo toca los ojos y abrir la boca solo la boca; mirar no cambia nada."""
     import moderngl
 
     from curituber.avatar.back_texture import build_dual_texture_atlas
@@ -191,11 +219,17 @@ def test_gpu_mouth_shader_animates_only_mouth_and_leaves_eyes_untouched(tmp_path
     except Exception:  # noqa: BLE001 - sin contexto EGL la prueba se omite
         pytest.skip("Contexto EGL no disponible para render offscreen")
 
-    def _make_asset(name: str, *, mouth: bool) -> object:
+    def _make_asset(name: str, *, mouth: bool, eyes: bool = True) -> object:
         rgb, alpha, pose = _draw_character(mouth=mouth)
         rgba = np.dstack([rgb, np.clip(alpha * 255.0, 0.0, 255.0).astype(np.uint8)])
         layout = infer_character_layout(alpha, pose)
-        feats = detect_face_features(rgb, alpha, layout, pose_keypoints=pose)
+        feats = detect_face_features(
+            rgb,
+            alpha,
+            layout,
+            pose_keypoints=pose,
+            manual_face=None if eyes else {"eye_l": None, "eye_r": None},
+        )
         layout = feats.apply_to_layout(layout)
         atlas = build_dual_texture_atlas(rgba, alpha, layout)
         mesh = build_rigged_character_mesh(alpha, alpha * 0.6, layout, grid_height=110)
@@ -203,67 +237,79 @@ def test_gpu_mouth_shader_animates_only_mouth_and_leaves_eyes_untouched(tmp_path
         write_rigged_glb(mesh, atlas, glb, info={"face_features": feats.to_metadata(layout)})
         return load_glb_avatar(glb)
 
-    def _pose(
-        *,
-        blink_l: float = 0.0,
-        blink_r: float = 0.0,
-        mouth_open: float = 0.0,
-        smile: float = 0.0,
-        gaze: tuple[float, float] = (0.0, 0.0),
-    ) -> AvatarPose:
-        return AvatarPose(
-            root_translation=np.zeros((3,), dtype=np.float32),
-            local_rotations={b: quat_identity() for b in CANONICAL_BONES},
-            mouth_open=mouth_open,
-            smile=smile,
-            blink_left=blink_l,
-            blink_right=blink_r,
-            gaze_xy=gaze,
-            left_hand_openness=1.0,
-            right_hand_openness=1.0,
-            lower_body_blend=0.0,
-        )
-
     def _render_img(
         rend: SkinnedAvatarRenderer, fbo: moderngl.Framebuffer, pose: AvatarPose
     ) -> np.ndarray:
         fbo.use()
         ctx.clear(0.0, 0.0, 0.0, 0.0)
         rend.render(pose, aspect=1.0, camera_mode="upper")
-        return np.frombuffer(fbo.read(components=4), dtype=np.uint8).reshape(240, 240, 4).copy()
+        frame = np.frombuffer(fbo.read(components=4), dtype=np.uint8).reshape(240, 240, 4)
+        return frame[::-1].copy()  # Fila 0 = arriba
 
     try:
         fbo = ctx.simple_framebuffer((240, 240), components=4)
 
-        # 1) Personaje CON boca: boca abierta/sonrisa anima, pero blink/gaze no alteran nada.
-        asset_mouth = _make_asset("with_mouth", mouth=True)
-        assert asset_mouth.face_rig.has_shader_face is True
-        rend_mouth = SkinnedAvatarRenderer(ctx, asset_mouth)
-        img_neutral = _render_img(rend_mouth, fbo, _pose())
-        img_eyes_only = _render_img(
-            rend_mouth, fbo, _pose(blink_l=1.0, blink_r=1.0, gaze=(1.0, -1.0))
-        )
-        img_mouth = _render_img(rend_mouth, fbo, _pose(mouth_open=1.0, smile=0.5))
-        rend_mouth.release()
+        # 1) Personaje con ojos y boca: cada gesto cambia su zona y solo la suya.
+        asset = _make_asset("with_face", mouth=True)
+        assert asset.face_rig.has_shader_face is True and asset.face_rig.has_eyes is True
+        rend = SkinnedAvatarRenderer(ctx, asset)
+        neutral = _render_img(rend, fbo, _blank_pose())
+        blinked = _render_img(rend, fbo, _blank_pose(blink_l=1.0, blink_r=1.0))
+        gazing = _render_img(rend, fbo, _blank_pose(gaze=(1.0, -1.0)))
+        talking = _render_img(rend, fbo, _blank_pose(mouth_open=1.0, smile=0.5))
+        wink = _render_img(rend, fbo, _blank_pose(blink_l=1.0))
+        half = _render_img(rend, fbo, _blank_pose(blink_l=0.5, blink_r=0.5))
+        rend.release()
 
-        assert np.array_equal(img_neutral, img_eyes_only)
-        diff_mouth = np.abs(
-            img_mouth[:, :, :3].astype(int) - img_neutral[:, :, :3].astype(int)
-        ).max(axis=2)
-        assert int((diff_mouth > 20).sum()) >= 25
+        assert np.array_equal(neutral, gazing)
+        eye_rows, mouth_rows = _changed_rows(blinked, neutral), _changed_rows(talking, neutral)
+        assert len(eye_rows) >= 2 and len(mouth_rows) >= 4
+        assert eye_rows.max() < np.median(mouth_rows)  # Los ojos quedan sobre la boca
+        assert len(_changed_rows(talking, blinked)) > 0
 
-        # 2) Personaje SIN boca: ninguna expresión facial modifica el render.
-        asset_none = _make_asset("mouthless", mouth=False)
-        assert asset_none.face_rig.has_shader_face is False
-        rend_none = SkinnedAvatarRenderer(ctx, asset_none)
-        none_neutral = _render_img(rend_none, fbo, _pose())
-        none_active = _render_img(
-            rend_none,
-            fbo,
-            _pose(blink_l=1.0, blink_r=1.0, mouth_open=1.0, smile=1.0, gaze=(1.0, -1.0)),
+        # Un solo ojo: solo cambia su mitad de la imagen (el izquierdo del personaje, a la derecha).
+        diff = np.abs(wink[:, :, :3].astype(int) - neutral[:, :, :3].astype(int)).max(axis=2)
+        cols = np.nonzero((diff > 20).any(axis=0))[0]
+        assert len(cols) >= 2 and cols.min() >= 118
+        # A medio cerrar queda entre abierto y cerrado.
+        assert 0 < len(_changed_rows(half, neutral)) <= len(eye_rows) + 2
+        # El ojo cerrado es la piel del propio modelo (su párpado estirado), sin colores nuevos:
+        # el blanco y el iris azul desaparecen y lo que cambia se parece a la piel de encima.
+        closed = np.abs(blinked[:, :, :3].astype(int) - neutral[:, :, :3].astype(int)).max(axis=2)
+        eye_px = blinked[:, :, :3][closed > 20].astype(int)
+        top = int(eye_rows.min())
+        above = neutral[max(0, top - 8) : top - 2, 100:140, :3].reshape(-1, 3).astype(int)
+        skin = np.median(above[above.sum(axis=1) > 300], axis=0)
+        assert len(eye_px) >= 6 and np.abs(eye_px - skin).max(axis=1).mean() < 40
+        rows = slice(top - 2, int(eye_rows.max()) + 3)
+        iris = lambda img: int(((img[rows, :, 2].astype(int) - img[rows, :, 0]) > 60).sum())
+        assert iris(neutral) > 0 and iris(blinked) == 0
+
+        # 2) Sin boca (mascarilla): la boca no se anima, pero los ojos siguen parpadeando.
+        rgb, alpha, pose = _draw_character(face_mask=True)
+        assert (
+            detect_face_features(rgb, alpha, infer_character_layout(alpha, pose)).has_mouth is False
         )
-        rend_none.release()
-        assert np.array_equal(none_neutral, none_active)
+        masked = _make_asset("masked", mouth=False)
+        assert masked.face_rig.has_shader_face is False
+        rend = SkinnedAvatarRenderer(ctx, masked)
+        base = _render_img(rend, fbo, _blank_pose())
+        assert np.array_equal(base, _render_img(rend, fbo, _blank_pose(mouth_open=1.0, smile=1.0)))
+        assert (
+            len(_changed_rows(base, _render_img(rend, fbo, _blank_pose(blink_l=1.0, blink_r=1.0))))
+            > 0
+        )
+        rend.release()
+
+        # 3) Sin ojos marcados: ningún parpadeo cambia el render.
+        blind = _make_asset("blind", mouth=True, eyes=False)
+        assert blind.face_rig.has_eyes is False
+        rend = SkinnedAvatarRenderer(ctx, blind)
+        open_img = _render_img(rend, fbo, _blank_pose())
+        assert np.array_equal(
+            open_img, _render_img(rend, fbo, _blank_pose(blink_l=1.0, blink_r=1.0))
+        )
+        rend.release()
 
         fbo.release()
     finally:

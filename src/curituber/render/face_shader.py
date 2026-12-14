@@ -1,12 +1,18 @@
-"""Shaders GLSL 330 de skinning 3D + animación de boca en GPU (Hito 4).
+"""Shaders GLSL 330 de skinning 3D + animación de cara en GPU (Hito 4).
 
 Anima en tiempo real con costo mínimo (0 asignaciones por frame, 0 pasadas extra):
-- Apertura de boca / lip-sync (bajada 3D de mentón en vértices + cavidad bucal y labios nítidos).
+- Apertura de boca / lip-sync con la mandíbula (bajada 3D del mentón + labios y hueco oscuro).
 - Sonrisa (elevación suave de comisuras).
-Solo actúa si el personaje tiene boca (`u_mouth.z > 0`), dejando intactos ojos y rostros sin boca.
+- Parpadeo de cada ojo: el párpado del propio modelo baja (`face_glsl_eyes.py`).
+Labios y párpados se mueven leyendo la textura desde otro punto de la cara, con el mapa de
+`face_uv_map.py` (`u_rest_uv`), así la imagen no se rompe en trozos donde la malla tiene relieve.
+Cada rasgo solo actúa si el personaje lo tiene (`u_mouth.z > 0`, `u_eye_l.z > 0`, `u_eye_r.z > 0`).
 """
 
 from __future__ import annotations
+
+from curituber.render.face_glsl_eyes import EYES_GLSL
+from curituber.render.face_glsl_mouth import MOUTH_GLSL
 
 MAX_JOINTS = 64
 
@@ -34,14 +40,17 @@ out vec3 v_rest_nrm;
 
 void main() {{
     vec3 pos = in_pos;
-    if (u_mouth.z > 0.001 && u_mouth_open > 0.001 && in_normal.z > 0.25) {{
-        float dx = abs(in_pos.x - u_mouth.x) / max(0.015, u_mouth.z * 2.4);
-        float hx = 1.0 - smoothstep(0.35, 1.0, dx);
+    // Mandíbula: baja el mentón como una bisagra (mucho en el centro, nada hacia las orejas). La
+    // parte de abajo del mentón baja con él y el cuello se estira: así no queda un escalón.
+    if (u_mouth.z > 0.001 && u_mouth_open > 0.001 && in_normal.z > -0.2) {{
+        float dx = abs(in_pos.x - u_mouth.x) / max(0.012, u_mouth.z * 1.7);
+        float hx = 1.0 - smoothstep(0.45, 1.0, dx);
         float below_lip = smoothstep(u_mouth.y + u_mouth.w * 0.35, u_mouth.y - u_mouth.w * 0.60, in_pos.y);
-        float above_neck = smoothstep(u_chin_y - 0.025, u_chin_y + 0.006, in_pos.y);
-        float jaw_w = hx * below_lip * above_neck * smoothstep(0.25, 0.60, in_normal.z);
-        pos.y -= u_mouth_open * 0.015 * jaw_w;
-        pos.z -= u_mouth_open * 0.004 * jaw_w;
+        float above_neck = smoothstep(u_chin_y - 0.030, u_chin_y + 0.004, in_pos.y);
+        float jaw_w = hx * below_lip * above_neck * smoothstep(-0.2, 0.3, in_normal.z);
+        float drop = u_mouth_open * clamp(0.8 * u_mouth.w, 0.004, 0.012);
+        pos.y -= drop * jaw_w;
+        pos.z -= 0.3 * drop * jaw_w;
     }}
 
     mat4 skin =
@@ -61,7 +70,8 @@ void main() {{
 }}
 """
 
-SKIN_FRAG_SHADER = """
+SKIN_FRAG_SHADER = (
+    """
 #version 330 core
 uniform vec4 u_base_color;
 uniform int u_has_tex;
@@ -71,6 +81,14 @@ uniform vec4 u_mouth;
 uniform vec3 u_cavity_rgb;
 uniform float u_mouth_open;
 uniform float u_smile;
+uniform float u_chin_y;
+
+uniform vec4 u_eye_l;
+uniform vec4 u_eye_r;
+uniform vec2 u_blink;
+
+uniform sampler2D u_rest_uv;
+uniform vec4 u_uv_region;  // x0, y0, ancho, alto del mapa; ancho 0 = sin mapa
 
 in vec3 v_normal;
 in vec4 v_color;
@@ -80,95 +98,41 @@ in vec3 v_rest_nrm;
 
 out vec4 frag_color;
 
-vec2 clamp_duv(vec2 duv) {
-    return clamp(duv, vec2(-0.035), vec2(0.035));
+// UV (xy) que hay en el punto `rest` de la cara vista de frente; z = 1 si ahí hay cara.
+vec3 rest_uv_at(vec2 rest) {
+    vec2 t = (rest - u_uv_region.xy) / u_uv_region.zw;
+    if (t.x <= 0.0 || t.y <= 0.0 || t.x >= 1.0 || t.y >= 1.0) {
+        return vec3(0.0);
+    }
+    return textureLod(u_rest_uv, t, 0.0).xyz;
 }
 
-void eval_mouth(
-    vec4 box,
-    float mouth_open,
-    float smile,
-    vec2 rest_xy,
-    mat2 J_uv,
-    float has_jac,
-    inout vec2 sample_uv,
-    inout float cav_alpha,
-    inout vec3 cav_color
-) {
-    if (box.z <= 0.001) {
-        return;
+// Cuánto cambia la UV al leer la textura en `src` en lugar de en `dst` (0 si cae fuera de la cara).
+vec2 uv_shift(vec2 dst, vec2 src) {
+    if (distance(dst, src) < 1e-7) {
+        return vec2(0.0);
     }
-    vec2 mp = (rest_xy - box.xy) / box.zw;
-    float env_r = length(mp * vec2(0.68, 0.72));
-    if (env_r > 1.95) {
-        return;
-    }
-
-    float open_a = clamp(mouth_open, 0.0, 1.0);
-    float sm = clamp(smile, 0.0, 1.0);
-    float env = 1.0 - smoothstep(0.85, 1.90, env_r);
-
-    // 1) Sonrisa: eleva las comisuras suavemente.
-    if (has_jac > 0.5 && sm > 0.01) {
-        float lift = 0.30 * sm * clamp(mp.x * mp.x, 0.0, 1.35) * env;
-        sample_uv -= clamp_duv(J_uv * vec2(0.0, lift * box.w));
-    }
-
-    // 2) Apertura / lip-sync: desplaza labios y descubre cavidad bucal sombreada.
-    if (open_a > 0.02) {
-        float open_h = open_a * 0.95;
-        float cy_off = -0.18 * open_h;
-        float smile_curve = 0.16 * sm * mp.x * mp.x;
-        vec2 q = vec2(
-            mp.x / (0.86 + 0.12 * sm),
-            (mp.y - cy_off - smile_curve) / max(0.06, open_h)
-        );
-        float q2 = dot(q, q);
-        float mask = (1.0 - smoothstep(0.74, 1.04, q2)) * smoothstep(0.02, 0.15, open_a);
-
-        if (has_jac > 0.5 && mask < 0.95) {
-            float lip_w = (1.0 - smoothstep(0.85, 1.75, abs(mp.x))) * env;
-            if (mp.y < cy_off + smile_curve) {
-                sample_uv += clamp_duv(J_uv * vec2(0.0, open_h * 0.52 * box.w * lip_w));
-            } else {
-                sample_uv -= clamp_duv(J_uv * vec2(0.0, open_h * 0.16 * box.w * lip_w));
-            }
-        }
-
-        if (mask > 0.005) {
-            float depth_shade = mix(0.62, 1.0, smoothstep(0.85, -0.55, q.y));
-            float tongue = smoothstep(-0.05, -0.78, q.y) * (1.0 - smoothstep(0.35, 0.92, abs(q.x)));
-            vec3 base_cav = u_cavity_rgb * depth_shade;
-            vec3 tongue_col = min(vec3(0.42, 0.16, 0.18), u_cavity_rgb * vec3(1.8, 1.25, 1.30) + vec3(0.10, 0.03, 0.04));
-            float rim_dark = smoothstep(0.55, 0.98, q2);
-            cav_color = mix(mix(base_cav, tongue_col, tongue * 0.45), u_cavity_rgb * 0.45, rim_dark * 0.45);
-            cav_alpha = mask;
-        }
-    }
+    vec3 a = rest_uv_at(dst);
+    vec3 b = rest_uv_at(src);
+    return (b.xy - a.xy) * smoothstep(0.97, 1.0, min(a.z, b.z));
 }
 
+"""
+    + MOUTH_GLSL
+    + EYES_GLSL
+    + """
 void main() {
-    // Derivadas en flujo uniforme (requisito estricto de GLSL para dFdx/dFdy).
-    vec2 duv_dx = dFdx(v_uv);
-    vec2 duv_dy = dFdy(v_uv);
-    vec2 dpos_dx = dFdx(v_rest_pos.xy);
-    vec2 dpos_dy = dFdy(v_rest_pos.xy);
-    float det = dpos_dx.x * dpos_dy.y - dpos_dy.x * dpos_dx.y;
-    mat2 J_uv = mat2(0.0);
-    float has_jac = 0.0;
-    if (abs(det) > 1e-10) {
-        mat2 inv_pos = mat2(dpos_dy.y, -dpos_dx.y, -dpos_dy.x, dpos_dx.x) / det;
-        J_uv = mat2(duv_dx, duv_dy) * inv_pos;
-        float j_len = max(length(J_uv[0]), length(J_uv[1]));
-        has_jac = step(j_len, 12.0);
-    }
-
     vec2 sample_uv = v_uv;
     float cav_alpha = 0.0;
     vec3 cav_color = u_cavity_rgb;
 
-    if (u_has_tex == 1 && v_rest_nrm.z > 0.25) {
-        eval_mouth(u_mouth, u_mouth_open, u_smile, v_rest_pos.xy, J_uv, has_jac, sample_uv, cav_alpha, cav_color);
+    if (u_has_tex == 1 && v_rest_nrm.z > 0.25 && u_uv_region.z > 0.0) {
+        vec2 rest = v_rest_pos.xy;
+        vec2 src = mouth_source(u_mouth, u_mouth_open, u_smile, u_chin_y, rest, cav_alpha, cav_color);
+        src = eyelid_source(u_eye_l, u_blink.x, src);
+        src = eyelid_source(u_eye_r, u_blink.y, src);
+        // Donde la cara empieza a girar hacia los lados el efecto se apaga poco a poco, sin corte.
+        sample_uv += uv_shift(rest, src) * smoothstep(0.25, 0.45, v_rest_nrm.z);
     }
 
     vec3 n = normalize(v_normal);
@@ -193,3 +157,4 @@ void main() {
     frag_color = vec4(albedo.rgb * min(light, vec3(1.12)), albedo.a);
 }
 """
+)

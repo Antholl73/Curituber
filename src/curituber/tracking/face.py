@@ -14,6 +14,7 @@ from scipy.spatial.transform import Rotation
 
 from curituber.core.filters import VectorOneEuroFilter
 from curituber.core.topology import BLENDSHAPE_INDEX, BLENDSHAPE_KEYS, FACE_LANDMARK_COUNT
+from curituber.tracking.blink import NaturalBlink
 from curituber.tracking.occlusion import OcclusionState
 
 
@@ -59,14 +60,6 @@ def _extract_blendshape_vector(
         if idx is not None:
             out[idx] = float(cat.score)
     return True
-
-
-def _auto_blink_pulse(timestamp_s: float, period_s: float = 3.8, duration_s: float = 0.16) -> float:
-    """Genera un pulso suave de parpadeo automático [0..1] cuando no hay lectura de ojos."""
-    phase = timestamp_s % period_s
-    if phase > duration_s:
-        return 0.0
-    return float(math.sin(math.pi * (phase / duration_s)))
 
 
 @dataclass
@@ -129,6 +122,7 @@ class FaceTracker:
         self._held_blend = np.zeros((len(BLENDSHAPE_KEYS),), dtype=np.float32)
         self._held_euler = np.zeros((3,), dtype=np.float32)
         self._held_rot: np.ndarray | None = None
+        self._auto_blink = NaturalBlink()
 
     def infer_raw(self, mp_image: mp.Image, ts_ms: int) -> RawFaceInference:
         """Ejecuta detección cruda en MediaPipe sin alterar aún los filtros."""
@@ -173,7 +167,7 @@ class FaceTracker:
         self._held_euler.fill(0.0)
         self._held_rot = None
 
-        blink = _auto_blink_pulse(timestamp_s)
+        blink = self._auto_blink.value(timestamp_s)
         blend_dict = {key: 0.0 for key in BLENDSHAPE_KEYS}
         blend_dict["eyeBlinkLeft"] = blink
         blend_dict["eyeBlinkRight"] = blink
@@ -262,7 +256,7 @@ class FaceTracker:
         else:
             return self.empty_output(ts_s)
 
-        blink_auto = _auto_blink_pulse(ts_s)
+        blink_auto = self._auto_blink.value(ts_s)
         blend_dict = {
             key: float(np.clip(self._held_blend[idx], 0.0, 1.0))
             for idx, key in enumerate(BLENDSHAPE_KEYS)

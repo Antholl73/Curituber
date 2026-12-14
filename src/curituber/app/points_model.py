@@ -11,6 +11,15 @@ import math
 
 import numpy as np
 
+from curituber.app.points_face import (
+    HANDLES,
+    Size,
+    guess_boxes,
+    handle_name,
+    handle_point,
+    resize_to,
+    split_handle,
+)
 from curituber.app.points_guides import clamp01, default_hand_point, estimate_missing_body_positions
 from curituber.avatar.pose_points import (
     EDITABLE_POINTS,
@@ -18,6 +27,7 @@ from curituber.avatar.pose_points import (
     FACE_POINT_MAP,
     HAND_EDITABLE_POINTS,
     HAND_POINT_MAP,
+    SIZE_SUFFIX,
     ManualPoints,
 )
 
@@ -42,6 +52,8 @@ _ACTIVE_BY_MODE: dict[str, tuple[str, ...]] = {
     "right_hand": ("muneca der", *_HAND_KEYS["right"]),
     "face": ("nariz", "menton", *FACE_EDITABLE_POINTS),
 }
+# Agarrar un asa en vez del centro solo si está claramente más cerca (fracción del radio de agarre).
+_HANDLE_PENALTY = 0.3
 
 
 class PointsModel:
@@ -49,6 +61,7 @@ class PointsModel:
 
     - `position`: todos los puntos (también los ocultos, para poder recuperarlos en su sitio).
     - `hidden`: puntos que no se ven en la imagen; se guardan como `None`.
+    - `size`: medio ancho y medio alto del recuadro de cada rasgo de la cara (ojos y boca).
     - `_explicit_*`: puntos de manos/cara que la persona ya tocó (no se recolocan solos).
     """
 
@@ -70,12 +83,16 @@ class PointsModel:
         self._place_hand_guides(points=points, only_hidden=False)
 
         self._explicit_face: set[str] = {n for n in FACE_EDITABLE_POINTS if n in points}
+        self.size: dict[str, Size] = {}
         for name in FACE_EDITABLE_POINTS:
             raw = points.get(name)
             if raw is not None:
                 self.position[name] = raw
             else:
                 self.hidden.add(name)
+            saved_size = points.get(f"{name}{SIZE_SUFFIX}")
+            if saved_size is not None:
+                self.size[name] = saved_size
         self._place_face_guides(only_hidden=True)
 
         self._grabbed: str | None = None
@@ -120,19 +137,22 @@ class PointsModel:
             self.hidden.add(name)
 
     def _place_face_guides(self, *, only_hidden: bool = True) -> None:
-        """Pone la boca a ~44 % del tramo nariz -> mentón si falta (o siempre, sin `only_hidden`).
+        """Pone ojos y boca en su sitio habitual si faltan (o siempre, sin `only_hidden`).
 
-        Una boca marcada como ausente (`None`) también necesita sitio: se dibuja como aro gris
-        "boca (ausente)" en el modo Cara y se puede reactivar con un clic.
+        Un rasgo marcado como ausente (`None`) también necesita sitio: se dibuja como aro gris
+        "(ausente)" en el modo Cara y se puede reactivar con un clic. Un tamaño ya guardado se
+        respeta salvo al reagrupar.
         """
-        placed = "boca" in self.position
-        keep = "boca" not in self.hidden or "boca" in self._explicit_face
-        if only_hidden and placed and keep:
-            return
-        nx, ny = self.position["nariz"]
-        _, cy = self.position["menton"]
-        face_h = max(0.025, cy - ny)
-        self.position["boca"] = (nx, clamp01(ny + 0.44 * face_h))
+        guesses = guess_boxes(self.position["nariz"], self.position["menton"], self._image_aspect)
+        for name in FACE_EDITABLE_POINTS:
+            placed = name in self.position
+            keep = name not in self.hidden or name in self._explicit_face
+            if only_hidden and placed and keep:
+                self.size.setdefault(name, guesses[name][1])
+                continue
+            center, size = guesses[name]
+            self.position[name] = (clamp01(center[0]), clamp01(center[1]))
+            self.size[name] = size
 
     @property
     def grabbed(self) -> str | None:
@@ -165,7 +185,7 @@ class PointsModel:
             _, cy = self.position["menton"]
             face_h = max(0.035, cy - ny)
             half_y = float(np.clip(2.0 * face_h, 0.08, 0.24))
-            return self._fit_box(nx, ny + 0.12 * face_h, half_y, aspect)
+            return self._fit_box(nx, ny - 0.10 * face_h, half_y, aspect)
 
         elbow_key, wrist_key = _ARM_KEYS[_MODE_SIDE[self.mode]]
         el, wr = self.position[elbow_key], self.position[wrist_key]
@@ -231,8 +251,8 @@ class PointsModel:
                     self.position[name] = default_hand_point(el, wr, side, fname, role)
             self._view_box = self._frame_mode_box()
         elif self.mode == "face":
-            self._explicit_face.discard("boca")
-            self.hidden.discard("boca")
+            self._explicit_face.difference_update(FACE_EDITABLE_POINTS)
+            self.hidden.difference_update(FACE_EDITABLE_POINTS)
             self._place_face_guides(only_hidden=False)
             self._view_box = self._frame_mode_box()
         else:
@@ -283,6 +303,25 @@ class PointsModel:
         """Puntos visibles y editables en el modo actual."""
         return _ACTIVE_BY_MODE.get(self.mode, _ACTIVE_BY_MODE["body"])
 
+    def active_handles(self) -> tuple[str, ...]:
+        """Asas para cambiar el tamaño de los recuadros de la cara que no están ausentes."""
+        if self.mode != "face":
+            return ()
+        return tuple(
+            handle_name(box, h)
+            for box in FACE_EDITABLE_POINTS
+            if box not in self.hidden
+            for h in HANDLES
+        )
+
+    def locate(self, name: str) -> tuple[float, float]:
+        """Posición en la imagen de un punto o de un asa de recuadro."""
+        parts = split_handle(name)
+        if parts is None:
+            return self.position[name]
+        box, handle = parts
+        return handle_point(self.position[box], self.size[box], handle)
+
     def viewport(self, aspect: float | None = None) -> ViewBox:
         """Caja `(x0, y0, w, h)` en [0..1] de la imagen visible (estable mientras editas)."""
         if aspect is not None and abs(aspect - self._view_aspect) > 1e-4:
@@ -299,21 +338,30 @@ class PointsModel:
         *,
         scale_xy: tuple[float, float] = (1.0, 1.0),
     ) -> str | None:
-        """Punto activo más cercano a `(x, y)` dentro de `pick_radius`, o None.
+        """Punto (o asa de recuadro) activo más cercano a `(x, y)` dentro de `pick_radius`, o None.
 
         `scale_xy` pasa las distancias a píxeles de pantalla, para que el radio de agarre se
         sienta igual con cualquier zoom.
         """
-        pool = self.active_points()
+        pool = (*self.active_points(), *self.active_handles())
         sx, sy = scale_xy
 
         def _dist(name: str) -> float:
-            dx, dy = self._offset(name, x, y)
-            return math.hypot(dx * sx, dy * sy)
+            px, py = self.locate(name)
+            return math.hypot((px - x) * sx, (py - y) * sy)
 
-        # Preferir puntos visibles sobre ocultos solo si prácticamente coinciden (< 4 px).
+        # Preferir puntos visibles sobre ocultos solo si prácticamente coinciden (< 4 px), y el
+        # centro de un recuadro sobre sus asas cuando el recuadro es tan pequeño que se juntan.
         hidden_penalty = 3.5 if sx > 50.0 else 0.0
-        name = min(pool, key=lambda n: _dist(n) + (hidden_penalty if n in self.hidden else 0.0))
+        handle_penalty = _HANDLE_PENALTY * pick_radius
+
+        def _score(name: str) -> float:
+            penalty = hidden_penalty if name in self.hidden else 0.0
+            if ":" in name:
+                penalty += handle_penalty
+            return _dist(name) + penalty
+
+        name = min(pool, key=_score)
         return name if _dist(name) <= pick_radius else None
 
     def update(
@@ -340,12 +388,18 @@ class PointsModel:
             hit = self.nearest(x, y, pick_radius=pick_radius, scale_xy=scale_xy)
             self._grabbed = hit
             if hit is not None and keep_offset:
-                px, py = self.position[hit]
+                px, py = self.locate(hit)
                 self._grab_offset = (px - x, py - y)
             else:
                 self._grab_offset = (0.0, 0.0)
 
-        if left and self._grabbed is not None:
+        handle = split_handle(self._grabbed) if self._grabbed is not None else None
+        if left and handle is not None:
+            box, which = handle
+            ox, oy = self._grab_offset
+            self.size[box] = resize_to(self.position[box], self.size[box], which, x + ox, y + oy)
+            self._explicit_face.add(box)
+        elif left and self._grabbed is not None:
             ox, oy = self._grab_offset
             self.position[self._grabbed] = (clamp01(x + ox), clamp01(y + oy))
             self.hidden.discard(self._grabbed)
@@ -356,7 +410,7 @@ class PointsModel:
 
         if right and not self._was_right:
             name = self.nearest(x, y, pick_radius=pick_radius, scale_xy=scale_xy)
-            if name is not None:
+            if name is not None and split_handle(name) is None:
                 self.hidden ^= {name}
                 if name in HAND_POINT_MAP:
                     self._explicit_hands.add(name)
@@ -365,8 +419,8 @@ class PointsModel:
         self._was_right = right
 
     def result(self) -> ManualPoints:
-        """Puntos a guardar: cuerpo siempre (None = oculto), dedos solo los visibles y la boca
-        solo si se tocó (None = "este personaje no tiene boca")."""
+        """Puntos a guardar: cuerpo siempre (None = oculto), dedos solo los visibles y cada rasgo
+        de la cara (con su tamaño) solo si se tocó (None = "este personaje no lo tiene")."""
         out: ManualPoints = {
             n: None if n in self.hidden else self.position[n] for n in EDITABLE_POINTS
         }
@@ -376,9 +430,6 @@ class PointsModel:
         for n in FACE_EDITABLE_POINTS:
             if n in self._explicit_face:
                 out[n] = None if n in self.hidden else self.position[n]
+                if n not in self.hidden:
+                    out[f"{n}{SIZE_SUFFIX}"] = self.size[n]
         return out
-
-    def _offset(self, name: str, x: float, y: float) -> tuple[float, float]:
-        """Vector desde el cursor `(x, y)` hasta el punto `name`."""
-        px, py = self.position[name]
-        return px - x, py - y

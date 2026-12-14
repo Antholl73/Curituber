@@ -14,6 +14,7 @@ from curituber.core.math3d import (
 )
 from curituber.core.types import AvatarPose
 from curituber.render.face_shader import MAX_JOINTS, SKIN_FRAG_SHADER, SKIN_VERT_SHADER
+from curituber.render.face_uv_map import bake_face_uv_map, face_map_region
 from curituber.render.glb_loader import SkinnedAvatarAsset
 
 
@@ -114,6 +115,14 @@ class SkinnedAvatarRenderer:
             self._prog["u_has_tex"].value = 0
 
         self._prog["u_base_color"].value = asset.base_color
+        self._uv_map: moderngl.Texture | None = None
+        region = face_map_region(asset.face_rig) if self._texture is not None else None
+        if region is not None:
+            buffers = (self._vbo_pos, self._vbo_nrm, self._vbo_uv, self._ibo)
+            self._uv_map = bake_face_uv_map(ctx, buffers, asset.positions, region)
+        self._set_uniform("u_tex", 0)
+        self._set_uniform("u_rest_uv", 1)
+        self._set_uniform("u_uv_region", region or (0.0, 0.0, 0.0, 0.0))
         self._upload_face_rig_static()
         self._joint_mats = np.tile(np.eye(4, dtype=np.float32), (MAX_JOINTS, 1, 1))
         self._global_buf = np.empty((MAX_JOINTS, 4, 4), dtype=np.float32)
@@ -135,6 +144,8 @@ class SkinnedAvatarRenderer:
         self._set_uniform("u_mouth", fr.mouth_box if (fr.has_mouth and fr.mouth_box) else zero4)
         self._set_uniform("u_chin_y", float(fr.chin_y))
         self._set_uniform("u_cavity_rgb", fr.cavity_rgb)
+        self._set_uniform("u_eye_l", fr.eye_left_box or zero4)
+        self._set_uniform("u_eye_r", fr.eye_right_box or zero4)
 
     def _upload_face_pose(self, pose: AvatarPose) -> None:
         if self._asset is None:
@@ -144,6 +155,11 @@ class SkinnedAvatarRenderer:
             "u_mouth_open", float(np.clip(pose.mouth_open, 0.0, 1.0)) if fr.has_mouth else 0.0
         )
         self._set_uniform("u_smile", float(np.clip(pose.smile, 0.0, 1.0)) if fr.has_mouth else 0.0)
+        # Un ojo apenas entornado (mirar abajo, sonreír) no mueve el párpado: así no tiembla.
+        lids = np.clip((np.array((pose.blink_left, pose.blink_right)) - 0.12) / 0.73, 0.0, 1.0)
+        self._set_uniform(
+            "u_blink", (float(lids[0]), float(lids[1])) if fr.has_eyes else (0.0, 0.0)
+        )
 
     def render(
         self,
@@ -189,6 +205,8 @@ class SkinnedAvatarRenderer:
 
         if self._texture is not None:
             self._texture.use(location=0)
+        if self._uv_map is not None:
+            self._uv_map.use(location=1)
 
         self._ctx.enable(moderngl.DEPTH_TEST | moderngl.CULL_FACE)
         self._vao.render(moderngl.TRIANGLES)
@@ -199,6 +217,9 @@ class SkinnedAvatarRenderer:
         if self._texture is not None:
             self._texture.release()
             self._texture = None
+        if self._uv_map is not None:
+            self._uv_map.release()
+            self._uv_map = None
         self._vao.release()
         self._ibo.release()
         self._vbo_pos.release()

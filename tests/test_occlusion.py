@@ -146,9 +146,16 @@ def test_face_tracker_hold_decay_spike_rejection_and_autoblink() -> None:
         assert 0.0 < out_decay.pose_confidence < 1.0
         assert 0.0 < float(out_decay.head_euler_deg[1]) < 24.0
 
-        # Tras perder la cara >1.4s, dispara parpadeo automático en el pulso (3.88s)
-        out_blink = tracker.stabilize(raw_lost, ts_s=3.88, occlusion=OcclusionState(False, False))
-        assert out_blink.pose_confidence == 0.0
-        assert out_blink.blendshapes["eyeBlinkLeft"] > 0.5
+        # Tras perder la cara >1.4s parpadea solo, con ritmo humano: en 10 s hay al menos un
+        # parpadeo completo y el ojo pasa casi todo el tiempo abierto.
+        blinks = []
+        for i in range(500):
+            out = tracker.stabilize(
+                raw_lost, ts_s=2.0 + 0.02 * i, occlusion=OcclusionState(False, False)
+            )
+            assert out.pose_confidence == 0.0
+            blinks.append(out.blendshapes["eyeBlinkLeft"])
+        assert max(blinks) > 0.95 and sum(b > 0.5 for b in blinks) < 40
+        assert out.blendshapes["eyeBlinkLeft"] == out.blendshapes["eyeBlinkRight"]
     finally:
         tracker.close()

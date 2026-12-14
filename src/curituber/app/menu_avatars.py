@@ -64,7 +64,7 @@ class AvatarScreens(MenuBase):
                 [
                     f"Imagen: {image.name}",
                     "Detectando postura inicial y abriendo la ventana del editor...",
-                    "En la ventana pulsa [M] para alternar Cuerpo / Manos / Cara (boca).",
+                    "En la ventana pulsa [M] para alternar Cuerpo / Manos / Cara (ojos y boca).",
                 ],
             )
         )
@@ -250,7 +250,7 @@ class AvatarScreens(MenuBase):
             MenuItem("live", "Iniciar en vivo ahora", key="1"),
             MenuItem("use", "Dejar como avatar activo", key="2"),
             menu_section("---"),
-            MenuItem("edit", "Editar puntos (cuerpo / manos / boca)", key="3"),
+            MenuItem("edit", "Editar puntos (cuerpo / manos / ojos / boca)", key="3"),
             MenuItem("rm_pts", "Quitar puntos manuales", key="4"),
             MenuItem("rebuild", "Reconstruir desde la imagen", key="5"),
             MenuItem("delete", "Eliminar del caché", key="6"),

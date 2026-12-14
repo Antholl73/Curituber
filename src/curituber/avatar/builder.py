@@ -17,6 +17,7 @@ from curituber.avatar.pose_points import (
     MIN_CONFIDENCE,
     ManualPoints,
     face_points_in_crop,
+    face_sizes_in_crop,
     hand_guides_in_crop,
 )
 from curituber.avatar.side_profile import refine_chin_from_profiles
@@ -106,6 +107,7 @@ def convert_image(
         pose_keypoints=seen.pose_keypoints,
         face_model_path=face_path,
         manual_face=manual_face,
+        manual_sizes=face_sizes_in_crop(manual_points, seen.views.front.crop_box),
     )
     layout = face_feats.apply_to_layout(layout)
     several = seen.views.count > 1

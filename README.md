@@ -9,7 +9,7 @@ Funciona en **Linux** (Arch/CachyOS, Ubuntu/Debian, Fedora en Wayland y X11), **
 ## Qué incluye
 
 - **De imagen a avatar 3D en un solo paso (*One-Shot*):** importa una imagen frontal o una hoja de 4 vistas (frente, espalda y perfiles) y genera un avatar 3D riggeado y cacheado en `.glb`. Los modelos pesados se ejecutan una sola vez y se liberan antes de pasar a modo en vivo.
-- **Seguimiento en tiempo real ligero:** cuerpo completo (360° para bailar o moverse de pie), modo sentado/streamer, manos y dedos individuales, rotación de cabeza y boca sincronizada por cámara + micrófono (*lip-sync*).
+- **Seguimiento en tiempo real ligero:** cuerpo completo (360° para bailar o moverse de pie), modo sentado/streamer, manos y dedos individuales, rotación de cabeza, parpadeo y boca sincronizada por cámara + micrófono (*lip-sync*).
 - **Encuadres listos para streaming:** `stream` (del abdomen para arriba), `upper` (medio cuerpo), `full` (cuerpo entero) o `auto`.
 - **Cambio de avatar en vivo:** alterna entre tus avatares en caché (`1`–`9`, `0`, `N`/`P` o `curituber switch`) sin cerrar la cámara ni OBS, descargando primero el modelo anterior para ahorrar RAM.
 - **Salida flexible:**
@@ -74,7 +74,7 @@ La forma más fácil de usar Curituber es abrir su menú en terminal:
 
 1. **(Opcional) Crea tu hoja de 4 vistas:** entra a **`[4] Prompts para hojas IA`**, copia una plantilla con `Enter` y pégala junto a tu personaje en tu IA de imágenes favorita.
 2. **Importa tu personaje:** entra a **`[3] Importar nuevo personaje`** → pega o arrastra tu imagen PNG/JPG/WEBP (o un `.glb` riggeado).
-   - Si una articulación, dedo o la boca necesita ajuste, puedes corregirlo desde **`[2] Mis avatares` → `Editar puntos`** (pulsa `M` en el editor para cambiar entre Cuerpo, Manos y Cara).
+   - Si una articulación, dedo, ojo o la boca necesita ajuste, puedes corregirlo desde **`[2] Mis avatares` → `Editar puntos`** (pulsa `M` en el editor para cambiar entre Cuerpo, Manos y Cara). En Cara, los ojos y la boca tienen un recuadro con un punto en el centro: arrastra el punto para moverlo y las asas del borde para ajustar su tamaño; así el personaje parpadea y mueve la boca sobre el mismo modelo, sin imágenes extra.
 3. **Elige tu encuadre y cámara:** entra a **`[5] Configurar cámara y vista`** si quieres elegir webcam manualmente (por defecto autodetecta tu cámara física) y pon **Encuadre** en `stream (abdomen arriba)` si vas a grabar/stremear sentado.
 4. **Inicia en vivo:** elige **`[1] Iniciar avatar en vivo`** y pulsa `C` mirando al frente para calibrar tu postura neutra.
 
