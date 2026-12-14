@@ -120,12 +120,14 @@ class _MeshBuilder:
         part: int,
         mask: np.ndarray,
         z: np.ndarray,
+        seam: np.ndarray | None = None,
         *,
         is_back: bool = False,
         is_covered: bool = False,
         pronation: float = 0.0,
         has_finger_capsules: bool = False,
     ) -> None:
+        """`seam` marca las celdas donde las dos caras se juntan aunque no sea en z=0."""
         triangles = grid_triangles(mask)
         if not len(triangles):
             return
@@ -136,13 +138,16 @@ class _MeshBuilder:
         normals = smooth_normals(positions, triangles)
         # En el canto las dos caras comparten normal, o la luz marcaría la costura.
         sideways = np.hypot(normals[:, 0], normals[:, 1])
-        rim = (positions[:, 2] == 0.0) & (sideways > 1e-3)
+        on_rim = positions[:, 2] == 0.0
+        if seam is not None:
+            on_rim |= seam[mask]  # La cabeza adelantada tiene el canto delante de z=0
+        rim = on_rim & (sideways > 1e-3)
         normals[rim, :2] /= sideways[rim, None]
         normals[rim, 2] = 0.0
         if abs(pronation) > 1e-4 and progress is not None:
             arm_y = self._rest["leftUpperArm" if part == L_ARM else "rightUpperArm"][1]
             positions, normals = pronate_arm(positions, normals, progress, arm_y, pronation)
-        sheet = Sheet(part, mask, z, normals, is_back, is_covered)
+        sheet = Sheet(part, mask, z, normals, is_back, is_covered, rim)
         self._chunks.append(
             (
                 positions,
@@ -224,11 +229,12 @@ class _MeshBuilder:
             sunk = 1.0 - _JOINT_SUNK * np.clip(away / _JOINT_SUNK_CELLS, 0.0, 1.0)
             front, back = front * sunk, back * sunk
         has_caps = fingers is not None
-        self._add_sheet(part, mask, front, pronation=pronation, has_finger_capsules=has_caps)
+        seam = front == back
+        self._add_sheet(part, mask, front, seam, pronation=pronation, has_finger_capsules=has_caps)
         if hidden.any():
             self._add_sheet(part, hidden, front - 0.004, is_covered=True)
         self._add_sheet(
-            part, whole, back, is_back=True, pronation=pronation, has_finger_capsules=has_caps
+            part, whole, back, seam, is_back=True, pronation=pronation, has_finger_capsules=has_caps
         )
         if fingers is not None:
             self._add_finger_capsules(part, fingers, pronation)

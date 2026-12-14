@@ -32,6 +32,7 @@ class Sheet:
     normals: np.ndarray  # (v, 3) float32: una por celda de `mask`
     is_back: bool = False
     is_covered: bool = False  # Torso que un brazo tapaba en la imagen
+    rim: np.ndarray | None = None  # (v,) bool: celdas del canto, donde se junta con la otra cara
 
 
 class Shaper(Protocol):

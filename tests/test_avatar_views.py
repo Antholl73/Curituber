@@ -89,10 +89,13 @@ def _view(drawn: np.ndarray, points: dict[int, Pixel], color: tuple[int, ...]) -
     return CharacterView(rgba, drawn.astype(np.float32), pose, (0.0, 0.0, 1.0, 1.0))
 
 
-def _standing(points: dict[int, Pixel], color: tuple[int, ...]) -> CharacterView:
+def _standing(
+    points: dict[int, Pixel], color: tuple[int, ...], *, chest: int = 38
+) -> CharacterView:
+    """De frente o de espaldas; `chest` es el medio ancho del tronco, en píxeles."""
     canvas = np.zeros((H, FRONT_W), dtype=np.uint8)
     cv2.circle(canvas, points[NOSE], 36, 1, -1)
-    cv2.rectangle(canvas, (112, 92), (188, 245), 1, -1)
+    cv2.rectangle(canvas, (FRONT_W // 2 - chest, 92), (FRONT_W // 2 + chest, 245), 1, -1)
     for arm in (ARM_L, ARM_R):
         _limb(canvas, points, arm, 20)
     for leg in (LEG_L, LEG_R):
@@ -383,27 +386,108 @@ def test_the_head_is_round_on_top_not_pointed(
         assert z.max() == pytest.approx(radius * np.sqrt(1.0 - rise**2), abs=0.12 * radius)
 
 
-def test_a_head_ahead_of_the_shoulders_keeps_its_chin() -> None:
+HEAD_AHEAD = 30  # Píxeles que la cabeza va por delante de los hombros, de perfil
+
+
+@pytest.fixture(scope="module")
+def head_ahead_avatar() -> tuple[RiggedCharacterMesh, np.ndarray]:
+    """Avatar con la cabeza (una esfera) adelantada respecto a los hombros."""
+    side = {**SIDE, NOSE: (SIDE[NOSE][0] + HEAD_AHEAD, SIDE[NOSE][1])}
+    found = {
+        **_found(),
+        "left": _profile(RED, side, head_ahead=HEAD_AHEAD).mirrored(),
+        "right": _profile(YELLOW, side, head_ahead=HEAD_AHEAD),
+    }
+    return _build(align_views(found))
+
+
+@pytest.fixture(scope="module")
+def head_ahead(head_ahead_avatar: tuple[RiggedCharacterMesh, np.ndarray]) -> np.ndarray:
+    """Vértices del avatar con la cabeza adelantada."""
+    return head_ahead_avatar[0].positions
+
+
+def _head_row(positions: np.ndarray, rise: float, band: float) -> np.ndarray:
+    """Vértices a la altura `rise` (en radios de la cabeza, hacia la barbilla)."""
+    height = _layout(_found()["front"]).to_world_xy(0.5, (FRONT[NOSE][1] + rise * 36) / H)[1]
+    return positions[np.abs(positions[:, 1] - height) < band]
+
+
+def test_a_head_ahead_of_the_shoulders_keeps_its_chin(head_ahead: np.ndarray) -> None:
     """De perfil la cabeza suele ir por delante de los hombros, de donde se mide el grosor.
 
     La barbilla es más estrecha que la cara, pero no por eso puede hundirse: tiene que
     sobresalir lo mismo que en el perfil, o la nariz parecería un pico.
     """
-    ahead = 30
-    side = {**SIDE, NOSE: (SIDE[NOSE][0] + ahead, SIDE[NOSE][1])}
+    for rise in (0.3, 0.5, 0.7):  # Por debajo del centro, hacia la barbilla
+        row = _head_row(head_ahead, rise, 0.01)
+        z = row[np.abs(row[:, 0]) < 0.03, 2]
+        # Algo menos que el perfil: la mandíbula se redondea hacia el cuello.
+        expected = _metres(HEAD_AHEAD + 36 * np.sqrt(1.0 - rise**2))
+        assert z.max() == pytest.approx(expected, rel=0.12)
+
+
+def test_a_head_ahead_of_the_shoulders_is_round_around_its_own_centre(
+    head_ahead: np.ndarray,
+) -> None:
+    """Lo más ancho de la cabeza (las orejas) queda en su centro, no en el plano de los hombros.
+
+    Si no, la cara sale en punta: los cachetes caen hacia las orejas como una proa.
+    """
+    # A la altura de las orejas (cachete y costado) y entre la boca y la barbilla, donde la
+    # mandíbula tampoco puede hundir los cachetes. `across` va en medios anchos de la fila.
+    for rise, across in ((0.0, 0.6), (0.0, 0.95), (0.5, 0.6), (0.5, 0.8)):
+        half = _metres(36) * np.sqrt(1.0 - rise**2)  # Medio ancho de la esfera a esa altura
+        row = _head_row(head_ahead, rise, 0.006)
+        near = np.abs(np.abs(row[:, 0]) - across * half) < 0.012
+        depth = half * np.sqrt(1.0 - across**2)
+        assert row[near, 2].max() == pytest.approx(_metres(HEAD_AHEAD) + depth, abs=_metres(4))
+        assert row[near, 2].min() == pytest.approx(_metres(HEAD_AHEAD) - depth, abs=_metres(4))
+
+
+def test_both_faces_of_the_head_paint_the_same_where_they_meet(
+    head_ahead_avatar: tuple[RiggedCharacterMesh, np.ndarray],
+) -> None:
+    """En el canto se juntan la cara delantera y la trasera de la cabeza.
+
+    Si cada una pusiera algo del color de su foto, se vería una costura a lo largo del cachete.
+    """
+    mesh = head_ahead_avatar[0]
+    centre = _layout(_found()["front"]).to_world_xy(0.5, FRONT[NOSE][1] / H)[1]
+    near_ears = np.abs(mesh.positions[:, 1] - centre) < 0.6 * _metres(36)
+    rim = np.flatnonzero(
+        near_ears & (mesh.normals[:, 2] == 0.0) & (np.abs(mesh.normals[:, 0]) > 0.9)
+    )
+    # Cada punto del canto está dos veces, una por cara: se emparejan por posición.
+    keys = np.round(mesh.positions[rim] * 1e5).astype(np.int64)
+    order = np.lexsort(keys.T[::-1])
+    keys, rim = keys[order], rim[order]
+    pair = np.all(keys[1:] == keys[:-1], axis=1)
+    first, second = rim[:-1][pair], rim[1:][pair]
+    assert len(first) > 8
+    gap = np.abs(_colors(head_ahead_avatar, first) - _colors(head_ahead_avatar, second)).max(axis=1)
+    assert np.percentile(gap, 90) < 12
+
+
+def test_a_broad_chest_under_the_chin_does_not_sink_the_lower_face() -> None:
+    """El redondeo hacia la mandíbula se mide con lo ancha que es la cara a esa altura.
+
+    Con los círculos del pecho, mucho mayores, la mitad baja de la cara se redondeaba de más
+    y los cachetes se hundían entre la nariz y la barbilla.
+    """
     found = {
         **_found(),
-        "left": _profile(RED, side, head_ahead=ahead).mirrored(),
-        "right": _profile(YELLOW, side, head_ahead=ahead),
+        "front": _standing(FRONT, BLUE, chest=70),
+        "back": _standing(BACK, GREEN, chest=70),
     }
     positions = _build(align_views(found))[0].positions
-    layout = _layout(found["front"])
-    middle = np.abs(positions[:, 0]) < 0.03
-    for rise in (0.3, 0.5, 0.7):  # Por debajo del centro, hacia la barbilla
-        height = layout.to_world_xy(0.5, (FRONT[NOSE][1] + rise * 36) / H)[1]
-        z = positions[middle & (np.abs(positions[:, 1] - height) < 0.01), 2]
-        # Algo menos que el perfil: la mandíbula se redondea hacia el cuello.
-        assert z.max() == pytest.approx(_metres(ahead + 36 * np.sqrt(1.0 - rise**2)), rel=0.12)
+    rise = 0.7  # Cerca de la barbilla
+    half = _metres(36) * np.sqrt(1.0 - rise**2)
+    row = _head_row(positions, rise, 0.006)
+    for across in (0.0, 0.3):
+        near = np.abs(np.abs(row[:, 0]) - across * half) < 0.012
+        depth = half * np.sqrt(1.0 - across**2)
+        assert row[near, 2].max() == pytest.approx(depth, abs=_metres(1.5))
 
 
 def test_hair_or_wings_behind_the_head_do_not_flatten_the_face() -> None:

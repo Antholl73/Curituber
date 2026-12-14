@@ -22,7 +22,7 @@ from curituber.avatar.glb_writer import (
 )
 from curituber.avatar.pose_points import ManualPoints, load_points, points_path, save_points
 
-PIPELINE_VERSION = "oneshot-v21"
+PIPELINE_VERSION = "oneshot-v22"
 
 
 @dataclass(frozen=True)

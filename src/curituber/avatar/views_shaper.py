@@ -41,8 +41,13 @@ class ViewsShaper:
         # 1 en la cabeza de la barbilla hacia arriba y 0 en los hombros y el resto del cuerpo.
         shoulders_v = max(0.5 * (layout.sh_l[1] + layout.sh_r[1]), layout.chin_y + 1e-3)
         is_head = (body.parts.labels == HEAD).astype(np.float32)
-        soft_head = cv2.GaussianBlur(is_head, (0, 0), _HEAD_SOFT_CELLS)
-        self._head = soft_head * (1.0 - smoothstep(body.v, layout.chin_y, shoulders_v))
+        # Promedio solo entre celdas del personaje: el fondo no es "no cabeza", y si contara,
+        # el borde de la cabeza valdría ~0.6 a saltos y su canto saldría en zigzag.
+        drawn = body.fg.astype(np.float32)
+        soft_head = cv2.GaussianBlur(is_head, (0, 0), _HEAD_SOFT_CELLS) / np.maximum(
+            cv2.GaussianBlur(drawn, (0, 0), _HEAD_SOFT_CELLS), 1e-6
+        )
+        self._head = drawn * soft_head * (1.0 - smoothstep(body.v, layout.chin_y, shoulders_v))
 
     def heights(
         self, part: int, mask: np.ndarray, context: np.ndarray
@@ -50,27 +55,47 @@ class ViewsShaper:
         edt = self._edge_distance(context, standing=part in LEGS)
         radius = np.maximum(1.0, local_radius(edt))
         dome = _round(edt / radius)
-        head = None
+        centre = None
         if part not in ARMS and self._ahead is not None and np.any(self._head[mask] > 0.0):
             head = self._head
             head_dome, half = self._head_dome(context)
             dome = head * head_dome + (1.0 - head) * dome
             radius = head * half + (1.0 - head) * radius
-        ahead, behind = self._thickness(part, radius * self._body.cell_m, head)
+            centre = head * self._head_centre()
+        ahead, behind = self._thickness(part, radius * self._body.cell_m, centre)
 
         bump = (self._depth - float(np.median(self._depth[mask]))) * _RELIEF_M
-        front = np.maximum(0.0, ahead * dome + bump * np.clip(edt / 4.0, 0.0, 1.0))
-        back = -behind * dome
+        relief = bump * np.clip(edt / 4.0, 0.0, 1.0)
         rim = cv2.erode(context.astype(np.uint8), np.ones((3, 3), np.uint8)) == 0
-        front[rim] = back[rim] = 0.0
+        if centre is None:
+            front = np.maximum(0.0, ahead * dome + relief)
+            back = -behind * dome
+            front[rim] = back[rim] = 0.0
+        else:
+            # El contorno de la cabeza (lo más ancho, donde las orejas) queda a la altura de su
+            # centro y no en el plano de los hombros: si no, la cara de una cabeza adelantada
+            # sale en punta, con los cachetes cayendo hacia las orejas.
+            front = centre + np.maximum(0.0, (ahead - centre) * dome + relief)
+            back = centre - (behind + centre) * dome
+            front[rim] = back[rim] = centre[rim]
         return front.astype(np.float32), back.astype(np.float32)
 
+    def _head_centre(self) -> np.ndarray:
+        """Cuánto va la cabeza por delante del eje de los hombros, en metros, a cada altura.
+
+        Solo hacia delante: por detrás, alas, pelo o capas engordan el perfil y llevarían el
+        centro hacia atrás.
+        """
+        assert self._ahead is not None and self._behind is not None
+        return np.maximum(0.0, 0.5 * (self._ahead - self._behind))
+
     def _thickness(
-        self, part: int, width_m: np.ndarray, head: np.ndarray | None = None
+        self, part: int, width_m: np.ndarray, centre: np.ndarray | None = None
     ) -> tuple[np.ndarray, np.ndarray]:
         """Grosor (delante, detrás) en metros, con tope según el ancho de la pieza.
 
-        `head` es el peso (0..1) de la cabeza en cada celda, o None si la pieza no la toca.
+        `centre` es, en la cabeza, la profundidad de su centro (`_head_centre` por su peso);
+        None si la pieza no toca la cabeza.
         """
         progress = self._body.parts.progress
         if part in ARMS or self._ahead is None:
@@ -82,14 +107,12 @@ class ViewsShaper:
         if part in LEGS:
             limit = np.where(progress > _FOOT_START, np.inf, limit)
         ahead, behind = np.minimum(self._ahead, limit), np.minimum(self._behind, limit)
-        if head is not None:
+        if centre is not None:
             # El perfil se mide desde el eje de los hombros, pero la cabeza suele ir adelantada:
             # medida desde ahí, la barbilla parecería más gruesa de lo que es su ancho y el
-            # tope la hundiría. Por delante, el tope se cuenta desde el centro de la cabeza.
-            # Solo si está adelantada: por detrás, alas, pelo o capas engordan el perfil y
-            # moverían el centro hacia atrás, recortando la cara.
-            shift = head * np.maximum(0.0, 0.5 * (self._ahead - self._behind))
-            ahead = shift + np.minimum(self._ahead - shift, limit)
+            # tope la hundiría. En la cabeza el tope se cuenta desde su centro, a los dos lados.
+            ahead = centre + np.minimum(self._ahead - centre, limit)
+            behind = np.minimum(self._behind + centre, limit) - centre
         return ahead, behind
 
     def _head_dome(self, context: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
@@ -103,9 +126,12 @@ class ViewsShaper:
         across, half = _row_spans(context)
         crown = self._crown_columns(context)
         open_top = self._edge_distance(context, standing=False, crown=crown)
+        # Las dos se miden con el medio ancho de cada fila. Con el radio del mayor círculo
+        # cercano (el de los pómulos, o el del pecho bajo la barbilla), la mitad baja de la
+        # cara, más estrecha, se redondearía de más y los cachetes se hundirían.
         dome = np.minimum(
             _smooth_rows(_round(across / half), context),
-            _round(open_top / np.maximum(1.0, local_radius(open_top))),
+            _round(open_top / half),
         )
         return dome, half
 

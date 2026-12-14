@@ -42,6 +42,29 @@ def bleed_colors(rgba: np.ndarray) -> np.ndarray:
     return rgba[rows, cols, :3]
 
 
+def _toward_rim(
+    turn: np.ndarray, sheet: Sheet, head: np.ndarray, chart: Chart, soft: float
+) -> np.ndarray:
+    """Lleva |turn| hasta 1 junto al canto de la cabeza que mira de lado.
+
+    Ahí se juntan la lámina delantera y la trasera, y deben pintar lo mismo: mitad frente,
+    mitad espalda y el perfil entero. Con el giro suavizado el canto se quedaba en ~0.8 y lo
+    que faltaba lo ponía cada lámina de su foto, así que se veía una costura en el cachete.
+    Solo en la cabeza (`head`, por celda): en las piernas, el perfil entero en el canto
+    arrastra los trazos del contorno del dibujo de perfil.
+    """
+    if sheet.rim is None:
+        return turn
+    rim = np.zeros(sheet.mask.shape, dtype=np.float32)
+    # Solo el canto de los lados: el de arriba de la cabeza no mira hacia ningún perfil.
+    rim[sheet.mask] = sheet.rim & (np.abs(sheet.normals[:, 0]) > 0.5) & head[sheet.mask]
+    on_rim = chart.spread(rim) > 0.5
+    if not on_rim.any():
+        return turn
+    far = cv2.distanceTransform((~on_rim).astype(np.uint8), cv2.DIST_L2, 5)
+    return np.sign(turn) * np.maximum(np.abs(turn), 1.0 - _ramp(far, (0.0, soft)))
+
+
 def _sample(image: np.ndarray, u: np.ndarray, v: np.ndarray) -> np.ndarray:
     h, w = image.shape[:2]
     at = ((u * w - 0.5).astype(np.float32), (v * h - 0.5).astype(np.float32))
@@ -84,7 +107,8 @@ class ViewsPainter:
         turn[mask] = sheet.normals[:, 0]
         turn = chart.spread(turn)
         soft = _EDGE_ROWS * self._density
-        turn = cv2.GaussianBlur(turn, (0, 0), soft / 2.0)
+        head = body.parts.labels == HEAD
+        turn = _toward_rim(cv2.GaussianBlur(turn, (0, 0), soft / 2.0), sheet, head, chart, soft)
         sideways = np.abs(turn)
 
         front = _sample(self._front, u, v).astype(np.float32)
