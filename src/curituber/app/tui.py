@@ -266,6 +266,12 @@ class TerminalUI:
         ansi_ok = _enable_windows_ansi() if is_tty else False
         self.interactive = key_fn is not None or is_tty
         self.use_color = is_tty and ansi_ok and not os.environ.get("NO_COLOR")
+        self.kitty_images = False  # Hay imágenes kitty en pantalla que `clear()` debe borrar
+
+    @property
+    def real_terminal(self) -> bool:
+        """True si se escribe en una terminal de verdad (no en pruebas ni en una tubería)."""
+        return self.interactive and self._key_fn is None
 
     def style(self, text: str, code: str) -> str:
         """Aplica un color ANSI si la terminal lo admite (texto plano si no)."""
@@ -295,7 +301,10 @@ class TerminalUI:
 
     def clear(self) -> None:
         """Limpia la pantalla (solo en una terminal interactiva real)."""
-        if self.interactive and self._key_fn is None:
+        if self.real_terminal:
+            if self.kitty_images:  # ED 2 no borra las imágenes kitty en todas las terminales
+                sys.stdout.write("\x1b_Ga=d,q=2\x1b\\")
+                self.kitty_images = False
             sys.stdout.write("\x1b[2J\x1b[H")
             sys.stdout.flush()
 

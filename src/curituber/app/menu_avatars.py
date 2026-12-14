@@ -5,6 +5,7 @@ from __future__ import annotations
 from datetime import datetime
 from pathlib import Path
 
+from curituber.app.image_picker import pick_image
 from curituber.app.menu_base import MenuBase, clean_user_path, face_label, kind_label
 from curituber.app.tui import MenuItem, menu_section
 from curituber.avatar.catalog import (
@@ -160,15 +161,15 @@ class AvatarScreens(MenuBase):
         """Imagen original del avatar o, si falta, la pide."""
         if item.source_exists and item.source_image is not None:
             return item.source_image
-        self._ui.emit_lines(["  Este modelo en caché no tiene su imagen original accesible."])
-        path = clean_user_path(
-            self._ui.ask_text("  Ruta de la imagen original (Enter para cancelar): ")
+        return pick_image(
+            self._ui,
+            title=f"Imagen original de {item.name}",
+            intro=[
+                "No se encuentra la imagen original de este modelo.",
+                "Arrástrala aquí o escribe su ruta (Tab completa).",
+            ],
+            prompt="  Ruta de la imagen original (Enter para cancelar): ",
         )
-        if path is None or not path.is_file():
-            if path is not None:
-                self._set_status("err", f"No se encontró la imagen: {path}")
-            return None
-        return path
 
     # --- 1. En vivo -------------------------------------------------------------------------
 
@@ -346,21 +347,17 @@ class AvatarScreens(MenuBase):
 
     def _import_image_flow(self) -> None:
         """Pide la imagen, deja editar puntos y construye el avatar."""
-        self._ui.clear()
-        self._ui.emit_lines(
-            self._ui.render_box(
-                "Importar imagen o hoja de 4 vistas",
-                [
-                    "Pega la ruta o arrastra el archivo a la terminal (PNG, JPG o WEBP).",
-                    "Si pasas una hoja de 4 vistas sobre fondo liso, se separan solas.",
-                ],
-            )
+        path = pick_image(
+            self._ui,
+            title="Importar imagen o hoja de 4 vistas",
+            intro=[
+                "Arrastra la imagen o escribe su ruta (Tab completa).",
+                "La vista previa sale sola, sin pulsar Enter.",
+                "PNG, JPG o WEBP. Una hoja de 4 vistas se separa sola.",
+            ],
+            prompt="  Ruta de la imagen (Enter para volver): ",
         )
-        path = clean_user_path(self._ui.ask_text("  Ruta de la imagen (Enter para volver): "))
         if path is None:
-            return
-        if not path.is_file():
-            self._set_status("err", f"No se encontró la imagen: {path}")
             return
 
         wants_edit = self._ui.confirm(

@@ -9,9 +9,8 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-import sys
-from urllib.parse import unquote
 
+from curituber.app.dropped_path import normalize_dropped_path
 from curituber.app.tui import MenuItem, TerminalUI
 from curituber.assets.mannequin import ensure_default_mannequin
 from curituber.avatar.catalog import CachedAvatar, cache_summary, inspect_cached_avatar
@@ -54,20 +53,8 @@ class MenuSettings:
 
 
 def clean_user_path(raw: str) -> Path | None:
-    """Limpia rutas pegadas o arrastradas (comillas, file://, ~, espacios en Unix/Win/macOS)."""
-    text = raw.strip()
-    if not text:
-        return None
-    if len(text) >= 2 and text[0] == text[-1] and text[0] in ("'", '"'):
-        text = text[1:-1].strip()
-    if text.startswith("file://"):
-        text = unquote(text[7:])
-        # En Windows file:///C:/... deja una barra inicial antes de la unidad.
-        if len(text) >= 3 and text[0] == "/" and text[2] == ":":
-            text = text[1:]
-    if not sys.platform.startswith("win"):
-        text = text.replace("\\ ", " ")
-    return Path(text).expanduser()
+    """Limpia rutas pegadas o arrastradas (comillas, file://, ~, `\\ `, Unix/Win/macOS)."""
+    return normalize_dropped_path(raw)
 
 
 def cycle(options: tuple[str, ...], current: str, step: int = 1) -> str:
