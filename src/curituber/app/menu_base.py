@@ -10,7 +10,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
-from curituber.app.dropped_path import normalize_dropped_path
+from curituber.app.pasted_path import normalize_pasted_path
 from curituber.app.tui import MenuItem, TerminalUI
 from curituber.assets.mannequin import ensure_default_mannequin
 from curituber.avatar.catalog import CachedAvatar, cache_summary, inspect_cached_avatar
@@ -53,8 +53,8 @@ class MenuSettings:
 
 
 def clean_user_path(raw: str) -> Path | None:
-    """Limpia rutas pegadas o arrastradas (comillas, file://, ~, `\\ `, Unix/Win/macOS)."""
-    return normalize_dropped_path(raw)
+    """Limpia rutas escritas o pegadas (comillas, file://, ~, `\\ `, Unix/Win/macOS)."""
+    return normalize_pasted_path(raw)
 
 
 def cycle(options: tuple[str, ...], current: str, step: int = 1) -> str:

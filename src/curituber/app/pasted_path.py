@@ -1,8 +1,9 @@
-"""Rutas escritas, pegadas o soltadas (arrastrar y soltar) en la terminal.
+"""Rutas escritas a mano o pegadas en la terminal.
 
-Al soltar un archivo cada terminal escribe su ruta a su manera: entre comillas simples o dobles,
-con los espacios escapados con `\\`, como URI `file:///...` con `%20` y acentos codificados, con
-un espacio o un salto de línea al final, o (en Windows) entre comillas dobles. Aquí se deja todo
+Al copiar un archivo en el gestor de archivos y pegarlo en la terminal, cada sistema escribe su
+ruta a su manera: entre comillas simples o dobles, con los espacios escapados con `\\`, como URI
+`file:///...` con `%20` y acentos codificados, con un espacio o un salto de línea al final, o (en
+Windows) entre comillas dobles. Aquí se deja todo
 en una ruta normal y se comprueba que sea una imagen que el importador sepa leer.
 """
 
@@ -16,7 +17,7 @@ from urllib.parse import unquote, urlsplit
 
 IMAGE_SUFFIXES = (".png", ".jpg", ".jpeg", ".webp")
 
-# Marcas de "pegado entre corchetes" que algunas terminales mandan alrededor de lo soltado.
+# Marcas de "pegado entre corchetes" que algunas terminales mandan alrededor de lo pegado.
 _PASTE_MARKS = re.compile(r"\x1b\[20[01]~")
 # Ruta de Windows: `C:\...`, `C:/...` o red `\\servidor\...`.
 _WINDOWS_PATH = re.compile(r"^(?:[A-Za-z]:[\\/]|\\\\[^\\])")
@@ -50,14 +51,25 @@ def _unescape_shell(text: str) -> str:
     return tokens[0] if len(tokens) == 1 else text
 
 
+def first_pasted_line(raw: str) -> str:
+    """Primera línea con una ruta de lo pegado (varios archivos o salto final → la primera).
+
+    Se saltan las cabeceras que algunos gestores de archivos ponen delante al copiar
+    (`x-special/nautilus-clipboard`, `copy`, `cut`).
+    """
+    text = _PASTE_MARKS.sub("", raw).replace("\x00", "").replace("\r", "\n")
+    for line in text.split("\n"):
+        clean = line.strip()
+        if clean and not clean.startswith("x-special/") and clean not in ("copy", "cut"):
+            return clean
+    return ""
+
+
 def _candidates(raw: str) -> list[str]:
     """Interpretaciones posibles de lo escrito, de la más probable a la menos."""
-    text = _PASTE_MARKS.sub("", raw).replace("\x00", "")
-    # Varias rutas soltadas a la vez o un salto de línea final: vale la primera línea con texto.
-    lines = [line.strip() for line in text.splitlines() if line.strip()]
-    if not lines:
+    text = first_pasted_line(raw)
+    if not text:
         return []
-    text = lines[0]
     out: list[str] = []
     inner = _strip_quotes(text)
     if _WINDOWS_PATH.match(inner):
@@ -80,8 +92,8 @@ def _candidates(raw: str) -> list[str]:
     return unique
 
 
-def normalize_dropped_path(raw: str) -> Path | None:
-    """Convierte lo escrito o soltado en una ruta; `None` si no hay nada.
+def normalize_pasted_path(raw: str) -> Path | None:
+    """Convierte lo escrito o pegado en una ruta; `None` si no hay nada.
 
     Si alguna interpretación existe en disco, gana esa; si no, se devuelve la más probable
     para que el mensaje de error muestre lo que se buscó.

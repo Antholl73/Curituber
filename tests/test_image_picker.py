@@ -1,4 +1,4 @@
-"""Pruebas de la ruta soltada en la terminal y de la vista previa de la imagen a importar."""
+"""Pruebas de la ruta pegada en la terminal y de la vista previa de la imagen a importar."""
 
 from __future__ import annotations
 
@@ -10,9 +10,9 @@ import numpy as np
 from PIL import Image
 import pytest
 
-from curituber.app.dropped_path import image_path_problem, normalize_dropped_path
 from curituber.app.image_picker import pick_image
 from curituber.app.live_prompt import LineEditor, complete_path
+from curituber.app.pasted_path import image_path_problem, normalize_pasted_path
 from curituber.app.term_caps import color_mode, mode_from_reply
 from curituber.app.term_preview import (
     GAP,
@@ -48,11 +48,11 @@ def _shell_escape(path: Path) -> str:
     return out
 
 
-def test_dropped_path_formats_all_lead_to_the_same_file(accented_image: Path) -> None:
+def test_pasted_path_formats_all_lead_to_the_same_file(accented_image: Path) -> None:
     p = str(accented_image)
     uri = "file://" + quote(p)
     assert "%20" in uri and "%C3%A1" in uri and "%C3%B1" in uri
-    drops = [
+    pastes = [
         p,  # Escrita a mano
         f"'{p}'",  # Comillas simples (GNOME Terminal, kitty)
         f'"{p}"',  # Comillas dobles
@@ -67,37 +67,38 @@ def test_dropped_path_formats_all_lead_to_the_same_file(accented_image: Path) ->
         "file://localhost" + quote(p),
         f"\x1b[200~{p}\x1b[201~",  # Pegado entre corchetes sin `readline`
         unicodedata.normalize("NFD", p),  # Acentos descompuestos (macOS)
+        f"x-special/nautilus-clipboard\ncopy\n{uri}\n",  # Copiado en Nautilus antiguo
     ]
-    for raw in drops:
-        assert normalize_dropped_path(raw) == accented_image, repr(raw)
-        assert image_path_problem(normalize_dropped_path(raw)) is None  # type: ignore[arg-type]
+    for raw in pastes:
+        assert normalize_pasted_path(raw) == accented_image, repr(raw)
+        assert image_path_problem(normalize_pasted_path(raw)) is None  # type: ignore[arg-type]
 
 
-def test_dropped_path_without_file_on_disk_and_windows_quotes(tmp_path: Path) -> None:
-    assert normalize_dropped_path("") is None
-    assert normalize_dropped_path("  \n ") is None
-    assert normalize_dropped_path("'/tmp/no hay/foto.png' ") == Path("/tmp/no hay/foto.png")
-    assert normalize_dropped_path(r"/tmp/no\ hay/foto.png") == Path("/tmp/no hay/foto.png")
-    assert normalize_dropped_path("file:///tmp/no%20hay/fot%C3%B3.png") == Path(
+def test_pasted_path_without_file_on_disk_and_windows_quotes(tmp_path: Path) -> None:
+    assert normalize_pasted_path("") is None
+    assert normalize_pasted_path("  \n ") is None
+    assert normalize_pasted_path("'/tmp/no hay/foto.png' ") == Path("/tmp/no hay/foto.png")
+    assert normalize_pasted_path(r"/tmp/no\ hay/foto.png") == Path("/tmp/no hay/foto.png")
+    assert normalize_pasted_path("file:///tmp/no%20hay/fot%C3%B3.png") == Path(
         "/tmp/no hay/fotó.png"
     )
     # Windows: comillas dobles y `\` como separador (no es un escape).
-    win = normalize_dropped_path('"C:\\Users\\Ana\\Mis imágenes\\pj.png"\r\n')
+    win = normalize_pasted_path('"C:\\Users\\Ana\\Mis imágenes\\pj.png"\r\n')
     assert str(win) == "C:\\Users\\Ana\\Mis imágenes\\pj.png"
-    assert str(normalize_dropped_path("file:///C:/Users/Ana/pj%201.png")) == "C:/Users/Ana/pj 1.png"
-    # Varias rutas soltadas a la vez: se usa la primera.
+    assert str(normalize_pasted_path("file:///C:/Users/Ana/pj%201.png")) == "C:/Users/Ana/pj 1.png"
+    # Varios archivos pegados a la vez: se usa el primero.
     first = tmp_path / "a.png"
     Image.new("RGB", (4, 4)).save(first)
-    assert normalize_dropped_path(f"{first}\n{tmp_path / 'b.png'}\n") == first
+    assert normalize_pasted_path(f"{first}\n{tmp_path / 'b.png'}\n") == first
     # Un nombre con `\` de verdad y escrito a mano se respeta si existe.
     odd = tmp_path / "raro\\ nombre.png"
     Image.new("RGB", (4, 4)).save(odd)
-    assert normalize_dropped_path(str(odd)) == odd
+    assert normalize_pasted_path(str(odd)) == odd
     # Comilla sin cerrar escrita a mano: no rompe.
     apos = tmp_path / "it's.png"
     Image.new("RGB", (4, 4)).save(apos)
-    assert normalize_dropped_path(str(apos)) == apos
-    assert normalize_dropped_path("~/x.png") == Path.home() / "x.png"
+    assert normalize_pasted_path(str(apos)) == apos
+    assert normalize_pasted_path("~/x.png") == Path.home() / "x.png"
 
 
 def test_image_path_problem_explains_what_is_wrong(tmp_path: Path) -> None:
@@ -195,12 +196,15 @@ def test_line_editor_types_pastes_and_edits() -> None:
     assert ed.text == "/home/ana/I"
     ed.feed("\x15")  # Ctrl+U
     assert ed.text == "" and ed.pos == 0
-    # Soltar un archivo: llega como pegado entre corchetes, incluso cortado en dos lecturas.
+    # Pegar una ruta: llega como pegado entre corchetes, incluso cortado en dos lecturas.
     assert ed.feed("\x1b[200~'/home/ana/Mis imágenes/pj.png' \n/otra.p") == []
     assert ed.text == ""
     assert ed.feed("ng\x1b[20") == [] and ed.text == ""
     assert ed.feed("1~") == []
-    assert ed.text == "'/home/ana/Mis imágenes/pj.png' "  # Solo la primera ruta; sin Enter
+    assert ed.text == "'/home/ana/Mis imágenes/pj.png'"  # Solo la primera ruta; sin Enter
+    ed.set_text("")
+    ed.feed("\x1b[200~x-special/nautilus-clipboard\ncopy\nfile:///a%20b.png\n\x1b[201~")
+    assert ed.text == "file:///a%20b.png"  # Sin la cabecera del gestor de archivos
     # Flechas, Inicio/Fin, Supr y Ctrl+W.
     ed.set_text("/a/bc")
     ed.feed("\x1b[D\x1b[D\x1b[3~")
@@ -293,7 +297,7 @@ def test_pick_image_retries_with_a_clear_message(accented_image: Path, tmp_path:
     answers = iter(["/no/existe.png", f"'{bad}'", _shell_escape(accented_image) + " "])
     lines: list[str] = []
     ui = TerminalUI(input_fn=lambda _: next(answers), output_fn=lines.append)
-    got = pick_image(ui, title="Importar", intro=["Suelta la imagen"], prompt="Ruta: ")
+    got = pick_image(ui, title="Importar", intro=["Pega la imagen"], prompt="Ruta: ")
     assert got == accented_image
     text = "\n".join(lines)
     assert "No existe ese archivo." in text and "Ruta: /no/existe.png" in text
