@@ -101,7 +101,8 @@ class ImporterError(RuntimeError):
 
 def _run_worker(cmd: list[str]) -> None:
     try:
-        subprocess.run(cmd, check=True, capture_output=True, text=True)
+        # Sin la terminal como entrada: el importador nunca se queda con las teclas del menú.
+        subprocess.run(cmd, check=True, capture_output=True, text=True, stdin=subprocess.DEVNULL)
     except subprocess.CalledProcessError as exc:
         output = "\n".join(part for part in (exc.stdout, exc.stderr) if part).strip()
         lines = output.splitlines()

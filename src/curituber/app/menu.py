@@ -96,13 +96,15 @@ class TerminalMenu(AvatarScreens, SetupScreens):
                 menu_section("---"),
                 MenuItem("exit", "Salir", key="0"),
             ]
-            status_lines = len(self._status_box())  # El alto no depende del ancho
-            shown = spin.panel_for(self.settings.active_glb, status_lines + len(main_items) + 2)
+            status = self._status_box()
+            shown = spin.panel_for(self.settings.active_glb, len(status) + len(main_items) + 2)
             width = shown[1] if shown else None
+            if width is not None:  # Más estrecho junto al avatar (el alto no cambia)
+                status = self._status_box(width)
             choice, _ = self._ui.select(
                 "Menú principal",
                 main_items,
-                header_boxes=[self._status_box(width)],
+                header_boxes=[status],
                 initial=find_index(main_items, cur_val),
                 cancel_value="exit" if self._ui.interactive else None,
                 footer="↑/↓ mover · Enter elegir · 0-7 atajo · Esc salir",
@@ -110,7 +112,7 @@ class TerminalMenu(AvatarScreens, SetupScreens):
                 width=width,
                 animation=shown[0] if shown else None,
             )
-            if choice in ("exit", "q", "salir"):
+            if choice in ("exit", "q", "salir") or self._ui.input_closed:
                 self._ui.clear()
                 self._ui.emit_lines(["  Hasta luego."])
                 return 0

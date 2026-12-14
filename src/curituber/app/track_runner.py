@@ -9,7 +9,7 @@ import numpy as np
 import psutil
 
 from curituber.capture.audio import MicConfig, MicLipSync
-from curituber.capture.camera import CameraConfig, WebcamCapture
+from curituber.capture.camera import CameraConfig, CameraLostError, WebcamCapture
 from curituber.core.types import CalibrationState, RunStats
 from curituber.render.overlay import draw_tracking_overlay
 from curituber.render.video_quad import TexturedQuadRenderer
@@ -87,6 +87,10 @@ def run_tracking_loop(
 
                     pair = cam.read_rgb()
                     if pair is None:
+                        if cam.lost:
+                            raise CameraLostError()
+                        if window is not None:  # Q/ESC siguen funcionando aunque no haya imagen
+                            window.poll_events()
                         continue
                     _, rgb = pair
 
@@ -147,6 +151,8 @@ def run_tracking_loop(
                             f"Manos={hands_cnt}/2 | BocaEfec={result.mouth_open_effective:.2f}"
                         )
                         t_last_log = t1
+            except KeyboardInterrupt:  # Ctrl+C en la terminal termina como cerrar la ventana
+                pass
             finally:
                 if quad is not None:
                     quad.release()

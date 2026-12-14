@@ -69,7 +69,8 @@ def _query_terminal(timeout: float = 0.3) -> str:
     new[3] &= ~(termios.ICANON | termios.ECHO)
     reply = b""
     try:
-        termios.tcsetattr(fd, termios.TCSANOW, new)
+        # TCSAFLUSH: lo tecleado antes no se mezcla con la respuesta.
+        termios.tcsetattr(fd, termios.TCSAFLUSH, new)
         sys.stdout.write(_KITTY_QUERY + _DA1_QUERY)
         sys.stdout.flush()
         while select.select([fd], [], [], timeout)[0]:

@@ -100,6 +100,14 @@ _RULES = (
         ("Descárgalos en [7] Diagnóstico y modelos IA → descargar modelos.",),
     ),
     _Rule(
+        ("se perdió la cámara",),
+        "La cámara dejó de enviar imagen: puede haberse desconectado o la tomó otra aplicación.",
+        (
+            "Revisa el cable o el USB y vuelve a iniciar.",
+            "Cierra otras apps que usen la cámara (OBS, navegador, Discord, Zoom).",
+        ),
+    ),
+    _Rule(
         ("no se pudo abrir la cámara", "la cámara no está abierta", "videocapture"),
         "No se pudo abrir la cámara: puede estar desconectada o en uso por otra aplicación.",
         (

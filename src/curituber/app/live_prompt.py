@@ -192,7 +192,7 @@ def read_live_line(
     decoder = codecs.getincrementaldecoder("utf-8")("replace")
     seen = editor.text
     try:
-        termios.tcsetattr(fd, termios.TCSADRAIN, new)
+        termios.tcsetattr(fd, termios.TCSAFLUSH, new)  # Sin lo tecleado durante la espera
         sys.stdout.write("\x1b[?2004h\x1b[?25h")  # Pegado entre corchetes y cursor visible
         redraw(editor)
         while True:

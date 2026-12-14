@@ -29,6 +29,7 @@ def _raised(exc: BaseException) -> BaseException:
         (MemoryError(), "sin memoria"),
         (urllib.error.URLError("[Errno -3] Temporary failure in name resolution"), "descargar"),
         (RuntimeError("No se pudo abrir la cámara 0."), "cámara"),
+        (RuntimeError("Se perdió la cámara: dejó de enviar imagen."), "dejó de enviar"),
         (RuntimeError("No se pudo inicializar GLFW (¿sesión gráfica activa?)"), "ventana 3D"),
         (ValueError("x.onnx: huella SHA-256 inesperada"), "dañado"),
         (FileNotFoundError("No se encontró la imagen de referencia: a.png"), "No se encontró"),

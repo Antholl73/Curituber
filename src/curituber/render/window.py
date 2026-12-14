@@ -120,6 +120,10 @@ class GlfwWindow:
         glfw.swap_buffers(self._window)
         glfw.poll_events()
 
+    def poll_events(self) -> None:
+        """Atiende la ventana (teclas, cerrar) aunque no se dibuje nada nuevo."""
+        glfw.poll_events()
+
     def close(self) -> None:
         self.ctx.release()
         glfw.destroy_window(self._window)

@@ -174,22 +174,23 @@ class MenuBase:
         headless = s.virtual_cam and s.headless_vcam
         hint = "Ctrl+C para detener" if headless else "cierra con Q o ESC para volver"
         self._ui.emit_lines([f"  Iniciando avatar 3D con {target.name} ({hint})..."])
-        stats = run_avatar_loop(
-            glb_path=target,
-            device=s.device,
-            pose_variant=s.pose_model,
-            enable_face=s.enable_face,
-            hands_mode=s.hands_mode,
-            enable_mic=s.enable_mic,
-            bg_mode=s.bg_mode,
-            show_cam=s.show_cam,
-            camera_framing=s.framing,
-            headless=headless,
-            mirror=s.mirror,
-            virtual_cam=s.virtual_cam,
-            vcam_bg=s.vcam_bg,
-            borderless=s.borderless,
-        )
+        with self._ui.busy():
+            stats = run_avatar_loop(
+                glb_path=target,
+                device=s.device,
+                pose_variant=s.pose_model,
+                enable_face=s.enable_face,
+                hands_mode=s.hands_mode,
+                enable_mic=s.enable_mic,
+                bg_mode=s.bg_mode,
+                show_cam=s.show_cam,
+                camera_framing=s.framing,
+                headless=headless,
+                mirror=s.mirror,
+                virtual_cam=s.virtual_cam,
+                vcam_bg=s.vcam_bg,
+                borderless=s.borderless,
+            )
         self._set_status(
             "ok",
             f"Sesión terminada: {stats.frames} frames · {stats.avg_fps:.1f} FPS · "

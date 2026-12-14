@@ -181,7 +181,9 @@ class SetupScreens(MenuBase):
         """Elige entre las cámaras físicas detectadas o una manual."""
         from curituber.capture.camera import discover_physical_cameras
 
-        found = discover_physical_cameras()
+        self._ui.emit_lines(["  Buscando cámaras..."])
+        with self._ui.busy():
+            found = discover_physical_cameras()
         options = [MenuItem("auto", "Automática (primera cámara física)", key="a")]
         for i, (dev_id, label) in enumerate(found, 1):
             dev_str = f"/dev/video{dev_id}" if isinstance(dev_id, int) else str(dev_id)
@@ -320,19 +322,22 @@ class SetupScreens(MenuBase):
             from curituber.app.track_runner import run_tracking_loop
 
             s = self.settings
-            stats = run_tracking_loop(
-                device=s.device,
-                pose_variant=s.pose_model,
-                enable_face=s.enable_face,
-                hands_mode=s.hands_mode,
-                enable_mic=s.enable_mic,
-                mirror=s.mirror,
-            )
+            self._ui.emit_lines(["  Abriendo el tracker (cierra la ventana con Q o ESC)..."])
+            with self._ui.busy():
+                stats = run_tracking_loop(
+                    device=s.device,
+                    pose_variant=s.pose_model,
+                    enable_face=s.enable_face,
+                    hands_mode=s.hands_mode,
+                    enable_mic=s.enable_mic,
+                    mirror=s.mirror,
+                )
             self._set_status(
                 "ok",
                 f"Tracker: {stats.frames} frames · {stats.avg_fps:.1f} FPS · "
                 f"{stats.peak_rss_mb:.0f} MB RAM",
             )
         elif choice == "download":
-            ensure_models(models_dir=m_dir)
+            with self._ui.busy():
+                ensure_models(models_dir=m_dir)
             self._set_status("ok", "Modelos verificados / descargados.")

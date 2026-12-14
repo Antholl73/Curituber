@@ -69,10 +69,11 @@ class AvatarScreens(MenuBase):
                 ],
             )
         )
-        edited = edit_points(
-            load_reference_rgba(image),
-            propose_points(image, cache_dir=self.cache_dir, models_dir=self.models_dir),
-        )
+        with self._ui.busy():
+            edited = edit_points(
+                load_reference_rgba(image),
+                propose_points(image, cache_dir=self.cache_dir, models_dir=self.models_dir),
+            )
         if edited is None:
             self._set_status("warn", "Edición de puntos cancelada.")
             return False
@@ -90,14 +91,15 @@ class AvatarScreens(MenuBase):
     ) -> Path | None:
         """Construye el avatar de `image`, lo activa y ofrece borrar el viejo."""
         self._ui.emit_lines([f"  Construyendo avatar 3D desde {image.name}..."])
-        res = build_or_load_avatar(
-            image,
-            cache_dir=self.cache_dir,
-            models_dir=self.models_dir,
-            force=force,
-            force_matting=force_matting,
-            prefer_gpu=self.settings.prefer_gpu,
-        )
+        with self._ui.busy():
+            res = build_or_load_avatar(
+                image,
+                cache_dir=self.cache_dir,
+                models_dir=self.models_dir,
+                force=force,
+                force_matting=force_matting,
+                prefer_gpu=self.settings.prefer_gpu,
+            )
         tag = (
             "CACHÉ"
             if res.cached
@@ -236,7 +238,8 @@ class AvatarScreens(MenuBase):
                 if self._ui.confirm(
                     f"¿Eliminar los {len(items)} modelos .glb del caché?", default=False
                 ):
-                    removed = clear_avatar_cache(self.cache_dir)
+                    with self._ui.busy():
+                        removed = clear_avatar_cache(self.cache_dir)
                     if self.settings.active_glb and not self.settings.active_glb.is_file():
                         self.settings.active_glb = None
                     self._set_status("ok", f"Se eliminaron {removed} modelos del caché.")
@@ -390,7 +393,8 @@ class AvatarScreens(MenuBase):
             "¿Guardar una copia en caché para tenerlo en Mis avatares?", default=True
         ):
             custom_name = self._ui.ask_text(f"  Nombre en caché (Enter = '{ext.stem}'): ")
-            dest = import_external_glb(ext, name=custom_name or None, cache_dir=self.cache_dir)
+            with self._ui.busy():
+                dest = import_external_glb(ext, name=custom_name or None, cache_dir=self.cache_dir)
             self.settings.active_glb = dest
             self._set_status("ok", f"Guardado y activado: {dest.name}")
         else:

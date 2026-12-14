@@ -20,6 +20,7 @@ except ImportError:  # Windows no tiene fcntl
 
 
 _VIDIOC_S_CTRL = 0xC008561C
+_MAX_FAILED_READS = 60  # ~2 s sin imagen en modo sin hilo: la cámara se perdió
 _V4L2_CID_EXPOSURE_AUTO_PRIORITY = 0x009A0903
 
 
@@ -154,6 +155,13 @@ def _decode_bgr_rgb(
     return bgr, bgr_buf, rgb_buf
 
 
+class CameraLostError(RuntimeError):
+    """La cámara dejó de enviar imagen en mitad de la sesión."""
+
+    def __init__(self) -> None:
+        super().__init__("Se perdió la cámara: dejó de enviar imagen (¿se desconectó?).")
+
+
 @dataclass(frozen=True)
 class CameraConfig:
     """Configuración de captura de webcam."""
@@ -192,6 +200,12 @@ class WebcamCapture:
         self._frame_seq: int = 0
         self._last_read_seq: int = 0
         self._eof: bool = False
+        self._failed_reads = 0  # Lecturas seguidas sin imagen (modo sin hilo)
+
+    @property
+    def lost(self) -> bool:
+        """La cámara dejó de enviar imagen (desconectada o tomada por otra app)."""
+        return self._eof
 
     def open(self) -> WebcamCapture:
         cap: cv2.VideoCapture | None = None
@@ -232,6 +246,7 @@ class WebcamCapture:
         self._cap = cap
         self._stop_event.clear()
         self._eof = False
+        self._failed_reads = 0
         self._frame_seq = 0
         self._last_read_seq = 0
 
@@ -301,7 +316,10 @@ class WebcamCapture:
 
         ok, frame = self._cap.read()
         if not ok or frame is None:
+            self._failed_reads += 1
+            self._eof = self._failed_reads >= _MAX_FAILED_READS
             return None
+        self._failed_reads = 0
 
         bgr, self._bgr_flip, self._rgb = _decode_bgr_rgb(
             frame, self.config.mirror, self._bgr_flip, self._rgb

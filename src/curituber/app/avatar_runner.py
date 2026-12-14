@@ -22,7 +22,7 @@ from curituber.app.avatar_switcher import (
 from curituber.assets.mannequin import ensure_default_mannequin
 from curituber.avatar import build_or_load_avatar
 from curituber.capture.audio import MicConfig, MicLipSync
-from curituber.capture.camera import CameraConfig, WebcamCapture
+from curituber.capture.camera import CameraConfig, CameraLostError, WebcamCapture
 from curituber.core.types import CalibrationState, RunStats
 from curituber.output.virtual_cam import (
     VCAM_BG_COLORS,
@@ -321,6 +321,10 @@ def run_avatar_loop(
 
                     pair = cam.read_rgb()
                     if pair is None:
+                        if cam.lost:
+                            raise CameraLostError()
+                        if window is not None:  # Q/ESC siguen funcionando aunque no haya imagen
+                            window.poll_events()
                         continue
                     _, rgb = pair
 
@@ -436,6 +440,8 @@ def run_avatar_loop(
                             f"(Piernas={pose.lower_body_blend:.2f}) | Fondo={cur_bg}{vcam_tag}"
                         )
                         t_last_log = t1
+            except KeyboardInterrupt:  # Ctrl+C en la terminal termina como cerrar la ventana
+                pass
             finally:
                 if vcam_reader is not None:
                     vcam_reader.release()
