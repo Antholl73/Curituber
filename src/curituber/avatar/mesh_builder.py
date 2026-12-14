@@ -3,14 +3,16 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from functools import partial
 
 import cv2
 import numpy as np
 
 from curituber.avatar.body_grid import BodyGrid
 from curituber.avatar.finger_capsules import build_finger_capsules
-from curituber.avatar.hand_rig import FingerSpec, detect_hand_fingers, palm_trim_mask
+from curituber.avatar.hand_rig import FingerSpec, detect_hand_fingers
 from curituber.avatar.landmarks import CharacterLayout
+from curituber.avatar.palm_shape import hand_coords, thin_palm, thumb_web_weights, trim_palm
 from curituber.avatar.parts import ARMS, HEAD, L_ARM, L_LEG, LEGS, R_ARM, R_LEG, TORSO
 from curituber.avatar.pose_points import ManualHandGuides
 from curituber.avatar.rest_skeleton import Joint, fit_rest_skeleton
@@ -125,16 +127,27 @@ class _MeshBuilder:
         is_back: bool = False,
         is_covered: bool = False,
         pronation: float = 0.0,
-        has_finger_capsules: bool = False,
+        fingers: list[FingerSpec] | None = None,
+        shift: np.ndarray | None = None,
     ) -> None:
-        """`seam` marca las celdas donde las dos caras se juntan aunque no sea en z=0."""
+        """`seam` marca las celdas donde las dos caras se juntan aunque no sea en z=0.
+
+        `shift` (gh, gw, 2) mueve en x, y cada celda ya enderezada: el corte de la palma.
+        """
         triangles = grid_triangles(mask)
         if not len(triangles):
             return
         if is_back:
             triangles = triangles[:, [0, 2, 1]]
-        posed, progress = self._pose(part, mask, has_finger_capsules=has_finger_capsules)
+        posed, progress = self._pose(part, mask, has_finger_capsules=fingers is not None)
+        joints, weights = posed.joints, posed.weights
+        if fingers is not None:
+            joints, weights = thumb_web_weights(
+                posed.xy, joints, weights, part, self._rest, fingers
+            )
         positions = np.column_stack([posed.xy, z[mask]]).astype(np.float32)
+        if shift is not None:
+            positions[:, :2] += shift[mask]
         normals = smooth_normals(positions, triangles)
         # En el canto las dos caras comparten normal, o la luz marcaría la costura.
         sideways = np.hypot(normals[:, 0], normals[:, 1])
@@ -153,8 +166,8 @@ class _MeshBuilder:
                 positions,
                 normals,
                 self._painter.paint(sheet).astype(np.float32),
-                posed.joints,
-                posed.weights,
+                joints,
+                weights,
                 (triangles.ravel() + self._vertices).astype(np.uint32),
             )
         )
@@ -186,6 +199,8 @@ class _MeshBuilder:
 
         pronation = 0.0
         fingers: list[FingerSpec] | None = None
+        along = np.full(mask.shape, np.nan, dtype=np.float64)  # Metros desde la muñeca
+        shift: np.ndarray | None = None
         if part in ARMS:
             posed_own, prog_own = self._pose(part, own)
             assert prog_own is not None
@@ -207,9 +222,11 @@ class _MeshBuilder:
                         pronation = float(np.pi * 0.5)
                     posed_m, prog_m = self._pose(part, mask, has_finger_capsules=True)
                     assert prog_m is not None
-                    reach_m = self._body.parts.reach[mask] * self._body.cell_m
-                    mask = palm_trim_mask(
-                        mask, posed_m.xy, prog_m, reach_m, part, self._rest, fingers
+                    cell_m = self._body.cell_m
+                    reach_m = self._body.parts.reach[mask] * cell_m
+                    along[mask] = hand_coords(posed_m.xy, part, self._rest)[0]
+                    mask, shift = trim_palm(
+                        mask, posed_m.xy, prog_m, reach_m, part, self._rest, fingers, cell_m
                     )
 
         if part in ARMS:
@@ -228,14 +245,14 @@ class _MeshBuilder:
             away = cv2.distanceTransform((~own).astype(np.uint8), cv2.DIST_L2, 5)
             sunk = 1.0 - _JOINT_SUNK * np.clip(away / _JOINT_SUNK_CELLS, 0.0, 1.0)
             front, back = front * sunk, back * sunk
-        has_caps = fingers is not None
+        if fingers is not None:
+            front, back = thin_palm(front, back, mask, along, fingers)
         seam = front == back
-        self._add_sheet(part, mask, front, seam, pronation=pronation, has_finger_capsules=has_caps)
+        add_limb = partial(self._add_sheet, pronation=pronation, fingers=fingers, shift=shift)
+        add_limb(part, mask, front, seam)
         if hidden.any():
             self._add_sheet(part, hidden, front - 0.004, is_covered=True)
-        self._add_sheet(
-            part, whole, back, seam, is_back=True, pronation=pronation, has_finger_capsules=has_caps
-        )
+        add_limb(part, whole, back, seam, is_back=True)
         if fingers is not None:
             self._add_finger_capsules(part, fingers, pronation)
 

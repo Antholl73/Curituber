@@ -1,9 +1,10 @@
 """Dedos 3D volumétricos: una cápsula cerrada de 2 falanges por dedo, anclada en la palma.
 
-Recibe los `FingerSpec` 2D que detecta `hand_rig` y construye, por dedo, 14 anillos de
+Recibe los `FingerSpec` 2D que detecta `hand_rig` y construye, por dedo, 17 anillos de
 12 lados a lo largo de base -> nudillo medio -> punta. La raíz se entierra hacia el centro de
-la palma (sin costuras visibles) y la punta se cierra con media esfera. Cada vértice lleva
-pesos mano/falange proximal/falange distal y UV sobre la imagen frontal (palma/dorso).
+la palma y engorda al salir de ella (el pulgar, a lo largo de su metacarpo), para fundirse con
+la palma que `palm_shape` afina hasta ese mismo grosor; la punta se cierra con media esfera.
+Cada vértice lleva pesos mano/falange proximal/falange distal y UV sobre la imagen frontal.
 """
 
 from __future__ import annotations
@@ -17,12 +18,19 @@ from curituber.avatar.hand_rig import FOUR_FINGERS, FingerSpec, hand_frame, loca
 from curituber.avatar.landmarks import CharacterLayout
 from curituber.avatar.parts import L_ARM
 from curituber.avatar.rest_skeleton import Joint
+from curituber.avatar.surface import smooth_normals
 from curituber.core.math3d import smoothstep
 from curituber.retarget.skeleton import CANONICAL_BONES
 
 _JOINT_INDEX = {name: i for i, name in enumerate(CANONICAL_BONES)}
 _RADIAL_SEGS = 12  # Lados de cada anillo de la cápsula
 _PALM_ANCHOR_M = 0.018  # Anclaje interno dirigido hacia el centro de la palma
+VERTICAL_RATIO = 0.88  # Grosor palma-dorso del dedo respecto a su ancho
+ROOT_FLARE_UP = 1.30  # La raíz del dedo engorda hacia palma y dorso para fundirse con la palma
+_ROOT_FLARE_LAT = 1.22  # …y hacia los lados, hasta casi tocar la raíz de los dedos vecinos
+_FLARE_END = 0.45  # Fracción de la falange proximal donde el dedo ya tiene su grosor normal
+# El primer tramo del pulgar (metacarpo) va metido en la carne de la palma: engorda más y más lejos.
+_THUMB_FLARE = (1.5, 1.4, 0.85)  # (hacia los lados, hacia palma y dorso, hasta qué fracción)
 
 
 @dataclass(frozen=True)
@@ -52,6 +60,15 @@ def _ring_strip_triangles(n_rings: int, n_cols: int) -> np.ndarray:
     d = c + 1
     quads = np.stack([np.stack([a, c, b], axis=1), np.stack([b, c, d], axis=1)], axis=1)
     return quads.reshape(-1, 3).astype(np.uint32)
+
+
+def _surface_normals(positions: np.ndarray, triangles: np.ndarray, n_cols: int) -> np.ndarray:
+    """Normales de la superficie real (con la raíz ensanchada), sin costura en la columna 0."""
+    normals = smooth_normals(positions, triangles).reshape(-1, n_cols, 3)
+    seam = normals[:, 0] + normals[:, -1]
+    seam /= np.maximum(1e-6, np.linalg.norm(seam, axis=1, keepdims=True))
+    normals[:, 0] = normals[:, -1] = seam
+    return normals.reshape(-1, 3)
 
 
 def build_finger_capsules(
@@ -124,10 +141,13 @@ def build_finger_capsules(
         s_vals = np.array(
             [
                 -anchor,
-                -0.42 * anchor,
+                -0.55 * anchor,
+                -0.2 * anchor,
                 0.0,
-                0.18 * len1,
-                0.52 * len1,
+                0.12 * len1,
+                0.26 * len1,
+                0.42 * len1,
+                0.62 * len1,
                 0.84 * len1,
                 len1,
                 len1 + 0.18 * d2_body,
@@ -148,12 +168,19 @@ def build_finger_capsules(
         )
         # Cerrar y afinar suavemente la raíz enterrada (cápsula estanca por ambos lados).
         rad_scale[0] = 0.08
-        rad_scale[1] = 0.82
+        rad_scale[1] = 0.86
         rad_scale[-1] = 0.02
+        # Raíz ensanchada: el dedo nace de la palma como un abultamiento, no como un palito.
+        lat_max, up_max, end = (
+            _THUMB_FLARE if is_thumb else (_ROOT_FLARE_LAT, ROOT_FLARE_UP, _FLARE_END)
+        )
+        flare = 1.0 - smoothstep(s_vals, 0.0, end * len1)
+        flare_lat = 1.0 + (lat_max - 1.0) * flare
+        flare_up = 1.0 + (up_max - 1.0) * flare
 
         n_cols = _RADIAL_SEGS + 1
         f_pos = np.empty((n_rings_out, n_cols, 3), dtype=np.float32)
-        f_nrm = np.empty((n_rings_out, n_cols, 3), dtype=np.float32)
+        centers = np.empty((n_rings_out, 3), dtype=np.float64)
         f_uv = np.empty((n_rings_out, n_cols, 2), dtype=np.float32)
         f_dor = np.broadcast_to(dorsal_ring[None, :], (n_rings_out, n_cols)).copy()
 
@@ -187,7 +214,8 @@ def build_finger_capsules(
         # Mezcla suave de la tangente entre falange proximal y distal alrededor del nudillo.
         knuckle_blend = smoothstep(s_vals, len1 - joint_blend, len1 + joint_blend)
 
-        for ri, (s, rs, ct) in enumerate(zip(s_vals, rad_scale, cap_t, strict=True)):
+        rings = zip(s_vals, rad_scale, flare_lat, flare_up, strict=True)
+        for ri, (s, rs, fl_lat, fl_up) in enumerate(rings):
             if s < 0.0:
                 center = p0 + (-s) * d_root
                 c2d = b2 + (-s) * root_2d_u
@@ -216,20 +244,12 @@ def build_finger_capsules(
             if float(axis_lat[2]) < 0.0:
                 axis_lat = -axis_lat
 
-            r_lat = r * rs
-            r_up = r * 0.88 * rs
+            r_lat = r * rs * fl_lat
+            r_up = r * VERTICAL_RATIO * rs * fl_up
             off = (r_lat * cos_t)[:, None] * axis_lat + (r_up * sin_t)[:, None] * axis_up
             f_pos[ri] = (center + off).astype(np.float32)
 
-            if ri == 0:
-                nrm = np.broadcast_to(d_root[None, :], (n_cols, 3)).copy()
-            elif ct > 0.0:
-                radial_n = cos_t[:, None] * axis_lat + sin_t[:, None] * axis_up
-                nrm = np.sqrt(max(0.0, 1.0 - ct * ct)) * radial_n + ct * tan[None, :]
-            else:
-                nrm = cos_t[:, None] * axis_lat + (sin_t / 0.88)[:, None] * axis_up
-            nrm /= np.maximum(1e-6, np.linalg.norm(nrm, axis=1, keepdims=True))
-            f_nrm[ri] = nrm.astype(np.float32)
+            centers[ri] = center
 
             tan2 = tan2 / max(1e-5, float(np.hypot(*tan2)))
             lat_al, lat_ac = -tan2[1], tan2[0]
@@ -242,14 +262,13 @@ def build_finger_capsules(
             f_uv[ri, :, 1] = np.clip(v_r, 0.0, 1.0)
 
         pos_flat = f_pos.reshape(-1, 3)
-        nrm_flat = f_nrm.reshape(-1, 3)
         tris_arr = _ring_strip_triangles(n_rings_out, n_cols)
         e1 = pos_flat[tris_arr[:, 1]] - pos_flat[tris_arr[:, 0]]
         e2 = pos_flat[tris_arr[:, 2]] - pos_flat[tris_arr[:, 0]]
-        face_n = np.cross(e1, e2)
-        avg_n = nrm_flat[tris_arr].mean(axis=1)
-        if float(np.sum(face_n * avg_n)) < 0.0:
+        outward = pos_flat - np.repeat(centers, n_cols, axis=0)
+        if float(np.sum(np.cross(e1, e2) * outward[tris_arr].mean(axis=1))) < 0.0:
             tris_arr = tris_arr[:, [0, 2, 1]]
+        nrm_flat = _surface_normals(pos_flat, tris_arr, n_cols)
 
         all_pos.append(pos_flat)
         all_nrm.append(nrm_flat)

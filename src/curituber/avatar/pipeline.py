@@ -29,7 +29,7 @@ from curituber.avatar.pose_points import (
     save_points,
 )
 
-PIPELINE_VERSION = "oneshot-v25"
+PIPELINE_VERSION = "oneshot-v27"
 
 
 @dataclass(frozen=True)

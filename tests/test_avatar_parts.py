@@ -355,33 +355,33 @@ def test_open_hand_fingers_build_volumetric_3d_capsules() -> None:
     tip_span = by_name["Index"].tip_local[1] - by_name["Pinky"].tip_local[1]
     assert base_span < tip_span
 
-    # La raíz enterrada (anillo 0) de cada dedo debe cerrarse hacia dentro de la palma, nunca abierta.
-    rings = fmesh.positions.reshape(5, 14, 13, 3)
+    # La raíz enterrada (anillo 0) de cada dedo debe cerrarse hacia dentro de la palma, nunca abierta,
+    # y justo fuera de la palma el dedo es más gordo que a mitad de falange (nace sin escalón).
+    rings = fmesh.positions.reshape(fmesh.ring_grid + (3,))
+    spread = np.linalg.norm(rings - rings.mean(axis=2, keepdims=True), axis=3).max(axis=2)
+    n_rings = fmesh.ring_grid[1]
     for fi in range(5):
-        r0_spread = float(np.linalg.norm(rings[fi, 0] - rings[fi, 0].mean(axis=0), axis=1).max())
-        r2_spread = float(np.linalg.norm(rings[fi, 2] - rings[fi, 2].mean(axis=0), axis=1).max())
-        assert r0_spread < 0.25 * r2_spread
+        root = float(spread[fi, 1 : n_rings // 2].max())
+        assert float(spread[fi, 0]) < 0.25 * root
+        assert root > 1.15 * float(spread[fi, n_rings // 2])
 
-    # `palm_trim_mask` debe conservar entera la membrana entre índice y pulgar sin morder un hueco
-    # y recortar limpiamente el sobrante del pulgar 2D fuera de su base.
-    from curituber.avatar.hand_rig import palm_trim_mask
+    # `trim_palm` debe conservar entera la membrana entre índice y pulgar sin morder un hueco
+    # y recortar limpiamente el pulgar 2D que sobra (la parte suelta, más allá de su nudillo).
+    from curituber.avatar.palm_shape import trim_palm
 
     wx_r, wy_r, _ = rest["leftHand"]
-    ix_b, th_b, th_t = (
-        by_name["Index"].base_local,
-        by_name["Thumb"].base_local,
-        by_name["Thumb"].tip_local,
+    ix_b, th_m, th_t = (
+        np.array(by_name["Index"].base_local),
+        np.array(by_name["Thumb"].mid_local),
+        np.array(by_name["Thumb"].tip_local),
     )
-    web_pt = (0.5 * (ix_b[0] + th_b[0]) - 0.004, 0.5 * (ix_b[1] + th_b[1]))
-    thumb_mid_pt = (0.5 * (th_b[0] + th_t[0]), 0.5 * (th_b[1] + th_t[1]))
-    test_pts = np.array(
-        [[wx_r + web_pt[0], wy_r + web_pt[1]], [wx_r + thumb_mid_pt[0], wy_r + thumb_mid_pt[1]]],
-        dtype=np.float64,
-    )
+    web_pt = 0.5 * (ix_b + th_m) - (0.004, 0.0)
+    loose_thumb_pt = 0.5 * (th_m + th_t)
+    test_pts = np.array([web_pt, loose_thumb_pt]) + (wx_r, wy_r)
     dummy_mask = np.zeros((2, 2), dtype=bool)
     dummy_mask[0, 0] = True
     dummy_mask[0, 1] = True
-    trimmed = palm_trim_mask(
+    trimmed, _ = trim_palm(
         dummy_mask,
         test_pts,
         np.array([2.4, 2.4]),
@@ -389,6 +389,7 @@ def test_open_hand_fingers_build_volumetric_3d_capsules() -> None:
         L_ARM,
         rest,
         specs,
+        cell_m=0.008,
     )
     assert bool(trimmed[0, 0]) is True  # Membrana pulgar-índice intacta (sin hueco)
     assert bool(trimmed[0, 1]) is False  # Silueta 2D del pulgar recortada limpiamente

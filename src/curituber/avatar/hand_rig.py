@@ -1,10 +1,11 @@
-"""Detección de los 5 dedos en alta resolución y recorte limpio de la palma.
+"""Detección de los 5 dedos en alta resolución.
 
 Sobre la rejilla del cuerpo (~7.6 mm/celda) los dedos miden solo 2 celdas y quedan planos.
 Aquí se detectan sobre la silueta original (896 px) —o desde guías manuales base/medio/punta—
 y se anclan las bases estrictamente dentro de la palma real. Todo se mide en el marco local
 de la muñeca: `along` (hacia los dedos) y `across` (hacia el pulgar), en metros.
-Las cápsulas 3D que se construyen con estos datos viven en `finger_capsules.py`.
+Las cápsulas 3D que se construyen con estos datos viven en `finger_capsules.py`, y el recorte
+y el grosor de la palma que las recibe, en `palm_shape.py`.
 """
 
 from __future__ import annotations
@@ -18,7 +19,6 @@ import numpy as np
 from curituber.avatar.landmarks import CharacterLayout
 from curituber.avatar.parts import L_ARM
 from curituber.avatar.pose_points import HandFingerGuides
-from curituber.avatar.rest_skeleton import Joint
 
 FOUR_FINGERS = ("Pinky", "Ring", "Middle", "Index")
 _ORDERED_FINGERS = (*FOUR_FINGERS, "Thumb")
@@ -411,67 +411,3 @@ def detect_hand_fingers(
             )
         )
     return specs
-
-
-def palm_trim_mask(
-    mask: np.ndarray,
-    posed_xy: np.ndarray,
-    progress: np.ndarray,
-    reach_m: np.ndarray,
-    part: int,
-    rest: dict[str, Joint],
-    fingers: list[FingerSpec],
-) -> np.ndarray:
-    """Recorta solo los dedos 2D planos; la palma y la membrana del pulgar quedan intactas."""
-    prefix = "left" if part == L_ARM else "right"
-    side = 1.0 if part == L_ARM else -1.0
-    wx, wy, _ = rest[f"{prefix}Hand"]
-    al = (posed_xy[:, 0] - wx) * side
-    ac = posed_xy[:, 1] - wy
-
-    by_name = {f.name: f for f in fingers}
-    four = sorted((by_name[n] for n in FOUR_FINGERS), key=lambda f: f.base_local[1])
-    index_f = by_name["Index"]
-    thumb_f = by_name["Thumb"]
-
-    tb_al, tb_ac = thumb_f.base_local
-    tt_al, tt_ac = thumb_f.tip_local
-    tdx, tdy = tt_al - tb_al, tt_ac - tb_ac
-    tlen = max(1e-4, math.hypot(tdx, tdy))
-    tux, tuy = tdx / tlen, tdy / tlen
-
-    # Arco continuo: Meñique -> Anular -> Medio -> Índice -> membrana -> base del Pulgar.
-    # Cierra suavemente la membrana pulgar-índice sin dejar ni hueco ni rebaba junto al índice.
-    th_cut_al = tb_al + 0.007 * tux
-    th_cut_ac = tb_ac + 0.007 * tuy
-    ix_edge_ac = index_f.base_local[1] + index_f.radius_m
-    arc_pts = [(f.base_local[1], f.base_local[0] + 0.012) for f in four]
-    if th_cut_ac > ix_edge_ac + 0.004:
-        arc_pts.append((ix_edge_ac, index_f.base_local[0] + 0.008))
-        arc_pts.append((th_cut_ac, th_cut_al))
-    elif th_cut_ac > index_f.base_local[1] + 0.004:
-        arc_pts.append((th_cut_ac, th_cut_al))
-    arc_pts.sort(key=lambda p: p[0])
-
-    arc_ac = np.array([p[0] for p in arc_pts], dtype=np.float64)
-    arc_al = np.array([p[1] for p in arc_pts], dtype=np.float64)
-    in_palm = al <= np.interp(ac, arc_ac, arc_al)
-
-    # Recortar la silueta 2D del pulgar sin morder el lado interno de la membrana pulgar-índice.
-    proj_t = (al - tb_al) * tux + (ac - tb_ac) * tuy
-    nx, ny = -tuy, tux
-    if (index_f.base_local[0] - tb_al) * nx + (index_f.base_local[1] - tb_ac) * ny > 0.0:
-        nx, ny = -nx, -ny
-    lat_out = (al - tb_al) * nx + (ac - tb_ac) * ny
-    on_thumb = (
-        (proj_t > 0.006)
-        & (lat_out > -thumb_f.radius_m * 1.05)
-        & (ac >= tb_ac - thumb_f.radius_m * 0.8)
-    )
-    in_palm = in_palm & ~on_thumb
-
-    keep = (progress <= 2.02) | (reach_m >= 0.14) | in_palm
-    trimmed = np.zeros_like(mask, dtype=bool)
-    rows, cols = np.nonzero(mask)
-    trimmed[rows[keep], cols[keep]] = True
-    return trimmed
