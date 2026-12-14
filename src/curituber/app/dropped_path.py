@@ -105,9 +105,9 @@ def image_path_problem(path: Path) -> str | None:
     except OSError:
         exists = False
     if not exists:
-        return f"No existe el archivo: {path}"
+        return "No existe ese archivo."
     if path.is_dir():
-        return f"Es una carpeta, no una imagen: {path}"
+        return "Es una carpeta: elige una imagen de dentro."
     if path.suffix.lower() not in IMAGE_SUFFIXES:
         kind = path.suffix or "sin extensión"
         return f"Formato no admitido ({kind}): usa PNG, JPG o WEBP."
@@ -117,5 +117,5 @@ def image_path_problem(path: Path) -> str | None:
         with Image.open(path) as image:
             image.verify()
     except (OSError, UnidentifiedImageError, SyntaxError, ValueError):
-        return f"El archivo no es una imagen válida o está dañado: {path.name}"
+        return "No es una imagen válida o está dañada."
     return None

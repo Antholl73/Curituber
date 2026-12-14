@@ -17,7 +17,7 @@ from curituber.app.live_prompt import LineEditor, read_live_line, termios
 from curituber.app.preview_panel import PreviewPanel
 from curituber.app.term_caps import terminal_info
 from curituber.app.term_preview import side_by_side
-from curituber.app.tui import TerminalUI, truncate_ansi, visible_width
+from curituber.app.tui import TerminalUI, pad_line
 
 
 def _image_facts(path: Path) -> str:
@@ -46,17 +46,25 @@ def _text_width(ui: TerminalUI) -> int | None:
     return max(24, min(ui.box_width(), terminal_info().cols - 1))
 
 
-class _LiveScreen:
-    """Recuadro arriba a la izquierda, vista previa arriba a la derecha y la ruta debajo."""
+_KEYS_HINT = "Enter usar · Esc volver · Tab completa la ruta"
 
-    def __init__(self, ui: TerminalUI, panel: PreviewPanel, title: str, intro: list[str]) -> None:
-        self.ui, self.panel = ui, panel
-        self.cols = panel.term.cols
-        frame = panel.frame
-        width = frame.left_width if frame else _text_width(ui)
-        self.box = ui.render_box(title, intro, width=width)
-        self.prompt_row = max(len(self.box), frame.rows if frame else 0) + 2
-        self.prompt = ""
+
+class _LiveScreen:
+    """Todo el texto junto a la izquierda y la vista previa pequeña a la derecha, a su altura.
+
+    Filas: recuadro, rótulo de la ruta, `› ruta`, estado (✓ o el motivo) y teclas.
+    """
+
+    def __init__(self, ui: TerminalUI, title: str, intro: list[str], prompt: str) -> None:
+        self.ui = ui
+        self.label = prompt.strip()
+        # La vista previa mide lo mismo que el bloque de texto: recuadro + 4 filas.
+        self.panel = PreviewPanel(ui, max_rows=len(intro) + 2 + 4)
+        self.cols = self.panel.term.cols
+        frame = self.panel.frame
+        self.width = frame.left_width if frame else (_text_width(ui) or self.cols - 1)
+        self.box = ui.render_box(title, intro, width=self.width)
+        self.input_row = len(self.box) + 2
         self.path: Path | None = None
         self._checked: tuple[str, bool] | None = None  # Último texto revisado y si servía
 
@@ -64,25 +72,30 @@ class _LiveScreen:
         sys.stdout.write(text)
         sys.stdout.flush()
 
-    def start(self, prompt: str) -> None:
-        self.prompt = prompt
+    def _line(self, row: int, text: str) -> str:
+        """Fila `row` de la columna izquierda, sin invadir la vista previa."""
+        return f"\x1b[{row};1H\x1b[0m{pad_line(text, self.width)}"
+
+    def start(self) -> None:
         self.ui.clear()
-        self._write("".join(f"\x1b[{i + 1};1H{line}" for i, line in enumerate(self.box)))
+        rows = [*self.box, f"  {self.ui.bold(self.label)}"]
+        out = "".join(self._line(i + 1, line) for i, line in enumerate(rows))
+        self._write(out + self._line(self.input_row + 2, f"  {self.ui.dim(_KEYS_HINT)}"))
 
     def _status(self, message: str) -> None:
-        line = truncate_ansi(f"  {message}", self.cols - 1) if message else ""
-        self._write(f"\x1b[{self.prompt_row + 1};1H\x1b[2K{line}")
+        self._write(self._line(self.input_row + 1, f"  {message}" if message else ""))
 
     def redraw(self, editor: LineEditor) -> None:
         """Escribe la ruta; si no cabe, se desplaza para que el cursor siempre se vea."""
-        room = max(10, self.cols - visible_width(self.prompt) - 1)
+        lead = "  › "
+        room = max(8, self.width - len(lead) - 1)
         start = max(0, editor.pos - room + 1)
         shown = editor.chars[start : start + room]
         if start > 0:
             shown = ["…", *shown[1:]]
-        col = visible_width(self.prompt) + editor.pos - start + 1
-        row = self.prompt_row
-        self._write(f"\x1b[{row};1H\x1b[2K{self.prompt}{''.join(shown)}\x1b[{row};{col}H")
+        col = len(lead) + editor.pos - start + 1
+        row = self.input_row
+        self._write(f"{self._line(row, lead + ''.join(shown))}\x1b[{row};{col}H")
 
     def check(self, text: str) -> bool:
         """Revisa la ruta escrita: vista previa y aviso si sirve; el motivo si no."""
@@ -94,18 +107,15 @@ class _LiveScreen:
         if not ok:
             self._write(self.panel.clear(1))
         if path is None:
-            self._status(self.ui.dim("Suelta aquí la imagen o escribe su ruta."))
+            self._status(self.ui.dim("Esperando una imagen…"))
         elif problem is not None:
             self._status(self.ui.dim(problem))
         else:
-            facts = _image_facts(path)
-            self._status(f"{self.ui.ok('✓')} {facts} · {self.ui.dim('Enter para usarla')}")
+            self._status(f"{self.ui.ok('✓')} {_image_facts(path)}")
             try:
                 self._write(self.panel.draw(path, 1))
-            except (OSError, ValueError) as exc:  # La vista previa nunca impide importar
-                self._status(
-                    f"{self.ui.ok('✓')} {facts} · {self.ui.warn(f'sin vista previa: {exc}')}"
-                )
+            except (OSError, ValueError):  # La vista previa nunca impide importar
+                self._status(f"{self.ui.ok('✓')} {_image_facts(path)} (sin vista previa)")
         self.path = path if ok else None
         self._checked = (text, ok)
         return ok
@@ -122,13 +132,17 @@ class _LiveScreen:
         return False
 
     def finish(self) -> None:
-        self._write(f"\x1b[{self.prompt_row + 2};1H\n")
+        """Deja el cursor debajo del texto y de la imagen para lo que venga después."""
+        bottom = self.input_row + 1  # La línea de teclas ya no hace falta: se borra
+        if self.panel.frame is not None and self.path is not None:
+            bottom = max(bottom, self.panel.frame.rows)
+        self._write(f"{self._line(self.input_row + 2, '')}\x1b[{bottom + 1};1H\x1b[?25h")
 
 
 def _live_pick(ui: TerminalUI, *, title: str, intro: list[str], prompt: str) -> Path | None:
     """Pide la ruta tecla a tecla, con la vista previa al día mientras se escribe."""
-    screen = _LiveScreen(ui, PreviewPanel(ui), title, intro)
-    screen.start(prompt)
+    screen = _LiveScreen(ui, title, intro, prompt)
+    screen.start()
     screen.check("")
     try:
         text = read_live_line(
@@ -161,12 +175,13 @@ def pick_image(ui: TerminalUI, *, title: str, intro: list[str], prompt: str) -> 
         return _live_pick(ui, title=title, intro=intro, prompt=prompt)
     panel = PreviewPanel(ui)
     problem: str | None = None
+    path: Path | None = None
     while True:
         ui.clear()
         lines = list(intro)
         if problem:
             retry = "Prueba otra vez o Enter para volver."
-            lines.extend(("---", f"{ui.err('✗')} {problem}", retry))
+            lines.extend(("---", f"{ui.err('✗')} {problem}", f"Ruta: {path}", retry))
         ui.emit_lines(ui.render_box(title, lines, width=_text_width(ui)))
         path = normalize_dropped_path(ui.ask_text(prompt))
         if path is None:

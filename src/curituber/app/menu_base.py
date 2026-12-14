@@ -112,6 +112,17 @@ class MenuBase:
         if not self._ui.interactive:
             self._ui.emit_lines([f"  {text}"])
 
+    def _report_error(self, exc: Exception, title: str) -> None:
+        """Explica el error en palabras claras y guarda el original para verlo o copiarlo."""
+        from curituber.app.error_screen import show_error
+        from curituber.app.friendly_errors import explain, save_details
+
+        report = explain(exc, title=title)
+        log = save_details(report, self.cache_dir)
+        self._set_status("err", f"{title}: {report.reason}")
+        self._ui.clear()
+        show_error(self._ui, report, log)
+
     def _active_label(self) -> str:
         """Nombre del avatar activo; si su archivo ya no existe, vuelve al maniquí."""
         glb = self.settings.active_glb

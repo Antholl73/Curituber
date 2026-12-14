@@ -166,9 +166,9 @@ class AvatarScreens(MenuBase):
             title=f"Imagen original de {item.name}",
             intro=[
                 "No se encuentra la imagen original de este modelo.",
-                "Arrástrala aquí o escribe su ruta (Tab completa).",
+                "Arrástrala aquí o escribe su ruta.",
             ],
-            prompt="  Ruta de la imagen original (Enter para cancelar): ",
+            prompt="  Ruta de la imagen original: ",
         )
 
     # --- 1. En vivo -------------------------------------------------------------------------
@@ -351,11 +351,11 @@ class AvatarScreens(MenuBase):
             self._ui,
             title="Importar imagen o hoja de 4 vistas",
             intro=[
-                "Arrastra la imagen o escribe su ruta (Tab completa).",
-                "La vista previa sale sola, sin pulsar Enter.",
+                "Arrastra la imagen aquí o escribe su ruta.",
+                "Verás una vista previa a la derecha, sin pulsar Enter.",
                 "PNG, JPG o WEBP. Una hoja de 4 vistas se separa sola.",
             ],
-            prompt="  Ruta de la imagen (Enter para volver): ",
+            prompt="  Ruta de la imagen: ",
         )
         if path is None:
             return
