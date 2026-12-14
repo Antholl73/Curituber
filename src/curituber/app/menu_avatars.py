@@ -166,7 +166,7 @@ class AvatarScreens(MenuBase):
             title=f"Imagen original de {item.name}",
             intro=[
                 "No se encuentra la imagen original de este modelo.",
-                "Arrástrala aquí o escribe su ruta.",
+                "Cópiala y pégala aquí, o escribe su ruta.",
             ],
             prompt="  Ruta de la imagen original: ",
         )
@@ -351,7 +351,7 @@ class AvatarScreens(MenuBase):
             self._ui,
             title="Importar imagen o hoja de 4 vistas",
             intro=[
-                "Arrastra la imagen aquí o escribe su ruta.",
+                "Copia la imagen y pégala aquí, o escribe su ruta.",
                 "Verás una vista previa a la derecha, sin pulsar Enter.",
                 "PNG, JPG o WEBP. Una hoja de 4 vistas se separa sola.",
             ],

@@ -1,7 +1,7 @@
-"""Pedir la imagen de un personaje: escrita a mano, pegada o soltada en la terminal.
+"""Pedir la imagen de un personaje: copiándola y pegándola en la terminal o escribiendo su ruta.
 
 En una terminal de Linux o macOS la vista previa aparece a la derecha mientras se escribe la ruta
-o nada más soltar el archivo, sin pulsar Enter; debajo se dice si la ruta sirve y por qué no.
+o nada más pegarla, sin pulsar Enter; debajo se dice si la ruta sirve y por qué no.
 En Windows, en pruebas o con la entrada redirigida se pide con `input()`, y la vista previa
 (si hay terminal) sale tras Enter con una confirmación.
 """
@@ -12,8 +12,8 @@ import os
 from pathlib import Path
 import sys
 
-from curituber.app.dropped_path import image_path_problem, normalize_dropped_path
 from curituber.app.live_prompt import LineEditor, read_live_line, termios
+from curituber.app.pasted_path import image_path_problem, normalize_pasted_path
 from curituber.app.preview_panel import PreviewPanel
 from curituber.app.term_caps import terminal_info
 from curituber.app.term_preview import side_by_side
@@ -101,7 +101,7 @@ class _LiveScreen:
         """Revisa la ruta escrita: vista previa y aviso si sirve; el motivo si no."""
         if self._checked is not None and self._checked[0] == text:
             return self._checked[1]
-        path = normalize_dropped_path(text)
+        path = normalize_pasted_path(text)
         problem = None if path is None else image_path_problem(path)
         ok = path is not None and problem is None
         if not ok:
@@ -127,7 +127,7 @@ class _LiveScreen:
             return True
         if self.check(text):
             return True
-        problem = image_path_problem(normalize_dropped_path(text) or Path())
+        problem = image_path_problem(normalize_pasted_path(text) or Path())
         self._status(f"{self.ui.err('✗')} {problem}")
         return False
 
@@ -183,7 +183,7 @@ def pick_image(ui: TerminalUI, *, title: str, intro: list[str], prompt: str) -> 
             retry = "Prueba otra vez o Enter para volver."
             lines.extend(("---", f"{ui.err('✗')} {problem}", f"Ruta: {path}", retry))
         ui.emit_lines(ui.render_box(title, lines, width=_text_width(ui)))
-        path = normalize_dropped_path(ui.ask_text(prompt))
+        path = normalize_pasted_path(ui.ask_text(prompt))
         if path is None:
             return None
         problem = image_path_problem(path)

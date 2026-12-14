@@ -1,7 +1,7 @@
 """Línea de texto editable que avisa mientras se escribe (para la vista previa en vivo).
 
 `input()` no devuelve nada hasta pulsar Enter; aquí se lee tecla a tecla y, cuando se deja de
-escribir un momento o se suelta un archivo (las terminales lo mandan como "pegado entre
+escribir un momento o se pega una ruta (las terminales la mandan como "pegado entre
 corchetes"), se avisa a la pantalla para que actualice la vista previa. Teclas: ← → Inicio Fin,
 Retroceso, Supr, Ctrl+U/K/W, Tab completa la ruta, Enter acepta y Esc o Ctrl+C cancelan.
 """
@@ -15,6 +15,8 @@ import os
 import re
 import select
 import sys
+
+from curituber.app.pasted_path import first_pasted_line
 
 try:
     import termios
@@ -54,9 +56,8 @@ class LineEditor:
         self.pos += len(text)
 
     def _end_paste(self, text: str) -> None:
-        """Lo pegado o soltado: solo su primera línea con texto (varias rutas → la primera)."""
-        lines = [line for line in text.replace("\r", "\n").split("\n") if line.strip()]
-        self._insert(lines[0] if lines else "")
+        """Lo pegado: solo la primera ruta (sin cabeceras del gestor de archivos)."""
+        self._insert(first_pasted_line(text))
 
     def _key(self, name: str) -> None:
         if name == "left":
