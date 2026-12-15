@@ -9,12 +9,12 @@ dentro de `blocked_input`: ahí lo tecleado ni se ve ni cuenta. Ctrl+C sigue fun
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterator
-from contextlib import contextmanager
 import os
 import select
 import sys
 import time
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 
 try:
     import termios
@@ -32,7 +32,13 @@ _ESC_WAIT_S = 0.03  # Lo que tarda en llegar el resto de una secuencia (flechas:
 _MAX_SEQUENCE = 64  # Una secuencia más larga es basura: se deja de leer
 _CSI_KEYS = {"A": "UP", "B": "DOWN", "C": "RIGHT", "D": "LEFT", "H": "HOME", "F": "END"}
 _TILDE_KEYS = {"1": "HOME", "7": "HOME", "4": "END", "8": "END"}
-_STRING_STARTS = (b"]", b"P", b"_", b"^", b"X")  # OSC, DCS, APC…: respuestas de la terminal
+_STRING_STARTS = (
+    b"]",
+    b"P",
+    b"_",
+    b"^",
+    b"X",
+)  # OSC, DCS, APC…: respuestas de la terminal
 _WIN_KEYS = {"H": "UP", "P": "DOWN", "K": "LEFT", "M": "RIGHT", "G": "HOME", "O": "END"}
 
 

@@ -126,7 +126,8 @@ class AvatarScreens(MenuBase):
             and previous_glb != res.glb_path
             and previous_glb.is_file()
             and self._ui.confirm(
-                f"¿Eliminar la versión anterior del caché ({previous_glb.name})?", default=True
+                f"¿Eliminar la versión anterior del caché ({previous_glb.name})?",
+                default=True,
             )
         ):
             delete_cached_avatar(previous_glb, cache_dir=self.cache_dir)
@@ -355,8 +356,7 @@ class AvatarScreens(MenuBase):
             title="Importar imagen o hoja de 4 vistas",
             intro=[
                 "Copia la imagen y pégala aquí, o escribe su ruta.",
-                "Verás una vista previa a la derecha, sin pulsar Enter.",
-                "PNG, JPG o WEBP. Una hoja de 4 vistas se separa sola.",
+                "PNG, JPG o WEBP",
             ],
             prompt="  Ruta de la imagen: ",
         )

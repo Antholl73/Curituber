@@ -55,7 +55,7 @@ class SetupScreens(MenuBase):
                 )
 
             choice, _ = self._ui.select(
-                "Prompts para crear hojas de 4 vistas con IA",
+                "Prompts para crear plantilla de 4 vistas con IA",
                 options,
                 header_boxes=[self._status_box()],
                 preview_fn=_preview,
@@ -76,7 +76,8 @@ class SetupScreens(MenuBase):
                     self._set_status("ok", f"Prompt copiado al portapapeles ({method}).")
                 else:
                     self._set_status(
-                        "warn", f"No se pudo copiar automáticamente ({method}); usa [t]."
+                        "warn",
+                        f"No se pudo copiar automáticamente ({method}); usa [t].",
                     )
                 if not self._ui.interactive:
                     self._ui.emit_lines([last_prompt.text])
@@ -105,7 +106,9 @@ class SetupScreens(MenuBase):
                 MenuItem("bg", f"Fondo ventana   : {s.bg_mode}", key="2", hint="←/→ cambiar"),
                 MenuItem("pip", f"Cámara PIP      : {'sí' if s.show_cam else 'no'}", key="3"),
                 MenuItem(
-                    "borderless", f"Sin bordes (OBS): {'sí' if s.borderless else 'no'}", key="4"
+                    "borderless",
+                    f"Sin bordes (OBS): {'sí' if s.borderless else 'no'}",
+                    key="4",
                 ),
                 menu_section("CÁMARA VIRTUAL"),
                 MenuItem(
@@ -114,17 +117,40 @@ class SetupScreens(MenuBase):
                     key="v",
                     hint=vcam_hint,
                 ),
-                MenuItem("vcam_bg", f"Fondo VCam      : {s.vcam_bg}", key="o", hint="←/→ cambiar"),
+                MenuItem(
+                    "vcam_bg",
+                    f"Fondo VCam      : {s.vcam_bg}",
+                    key="o",
+                    hint="←/→ cambiar",
+                ),
                 MenuItem(
                     "headless",
                     f"Solo VCam (sin ventana): {'sí' if s.headless_vcam else 'no'}",
                     key="h",
                 ),
                 menu_section("TRACKING Y HARDWARE"),
-                MenuItem("pose", f"Modelo Pose     : {s.pose_model}", key="5", hint="←/→ cambiar"),
-                MenuItem("hands", f"Tracking manos  : {s.hands_mode}", key="6", hint="←/→ cambiar"),
-                MenuItem("face", f"Tracking cara   : {'sí' if s.enable_face else 'no'}", key="7"),
-                MenuItem("mic", f"Lip-sync mic    : {'sí' if s.enable_mic else 'no'}", key="8"),
+                MenuItem(
+                    "pose",
+                    f"Modelo Pose     : {s.pose_model}",
+                    key="5",
+                    hint="←/→ cambiar",
+                ),
+                MenuItem(
+                    "hands",
+                    f"Tracking manos  : {s.hands_mode}",
+                    key="6",
+                    hint="←/→ cambiar",
+                ),
+                MenuItem(
+                    "face",
+                    f"Tracking cara   : {'sí' if s.enable_face else 'no'}",
+                    key="7",
+                ),
+                MenuItem(
+                    "mic",
+                    f"Lip-sync mic    : {'sí' if s.enable_mic else 'no'}",
+                    key="8",
+                ),
                 MenuItem("mirror", f"Espejo cámara   : {'sí' if s.mirror else 'no'}", key="9"),
                 MenuItem("device", f"Cámara (device) : {s.device}", key="d"),
                 MenuItem(
