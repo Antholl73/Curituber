@@ -1,0 +1,71 @@
+name: Comprobar instalacion y pruebas
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  windows:
+    name: Windows (install.ps1)
+    runs-on: windows-latest
+    steps:
+      - name: Descargar repositorio
+        uses: actions/checkout@v4
+
+      - name: Ejecutar instalador de Windows
+        shell: powershell
+        run: |
+          powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\install.ps1
+
+      - name: Verificar CLI y ONNX Runtime en Windows
+        shell: powershell
+        run: |
+          .\.venv\Scripts\curituber.exe --help
+          .\.venv\Scripts\curituber.exe stream-setup --os windows
+          .\.venv\Scripts\python.exe -c "import onnxruntime as ort; print('Providers:', ort.get_available_providers())"
+
+      - name: Ejecutar pruebas unitarias
+        shell: powershell
+        run: |
+          .\.venv\Scripts\pytest.exe -q
+
+  linux:
+    name: Linux Ubuntu (install.sh)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Descargar repositorio
+        uses: actions/checkout@v4
+
+      - name: Instalar bibliotecas del sistema
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libportaudio2 libgl1 libegl1 libglib2.0-0
+
+      - name: Ejecutar instalador de Linux
+        run: |
+          ./scripts/install.sh --cpu --no-bin
+
+      - name: Verificar CLI y pruebas unitarias
+        run: |
+          ./.venv/bin/curituber --help
+          ./.venv/bin/python -c "import onnxruntime as ort; print('Providers:', ort.get_available_providers())"
+          ./.venv/bin/pytest -q
+
+  macos:
+    name: macOS Apple Silicon (install.sh)
+    runs-on: macos-15
+    steps:
+      - name: Descargar repositorio
+        uses: actions/checkout@v4
+
+      - name: Ejecutar instalador de macOS
+        run: |
+          ./scripts/install.sh --cpu --no-bin
+
+      - name: Verificar CLI y pruebas unitarias
+        run: |
+          ./.venv/bin/curituber --help
+          ./.venv/bin/python -c "import onnxruntime as ort; print('Providers:', ort.get_available_providers())"
+          ./.venv/bin/pytest -q
