@@ -68,17 +68,18 @@ check_linux_libs() {
   local missing=()
   has_shared_lib "libportaudio.so" || missing+=("portaudio")
   has_shared_lib "libGL.so.1" || missing+=("libGL")
+  has_shared_lib "libGLESv2.so.2" || missing+=("libGLESv2")
   if [[ ${#missing[@]} -eq 0 ]]; then
-    ok "Bibliotecas del sistema detectadas (PortAudio y OpenGL)."
+    ok "Bibliotecas del sistema detectadas (PortAudio, OpenGL y GLESv2)."
     return
   fi
   warn "Faltan bibliotecas del sistema: ${missing[*]}"
   if command -v pacman >/dev/null 2>&1; then
     echo "  Instálalas con: sudo pacman -S --needed portaudio mesa"
   elif command -v apt-get >/dev/null 2>&1; then
-    echo "  Instálalas con: sudo apt install -y libportaudio2 libgl1 libegl1 libglib2.0-0"
+    echo "  Instálalas con: sudo apt install -y libportaudio2 libgl1 libegl1 libgles2 libglib2.0-0"
   elif command -v dnf >/dev/null 2>&1; then
-    echo "  Instálalas con: sudo dnf install -y portaudio mesa-libGL mesa-libEGL"
+    echo "  Instálalas con: sudo dnf install -y portaudio mesa-libGL mesa-libEGL mesa-libGLES"
   fi
 }
 

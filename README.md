@@ -50,10 +50,10 @@ Instala lo del sistema según tu distribución:
 sudo pacman -S --needed git portaudio mesa
 
 # Ubuntu / Debian
-sudo apt install git libportaudio2 libgl1 libegl1 libglib2.0-0
+sudo apt install git libportaudio2 libgl1 libegl1 libgles2 libglib2.0-0
 
 # Fedora
-sudo dnf install git portaudio mesa-libGL mesa-libEGL
+sudo dnf install git portaudio mesa-libGL mesa-libEGL mesa-libGLES
 ```
 
 > Si tienes GPU NVIDIA, el driver propietario ya trae su `libGL` y `libEGL`.

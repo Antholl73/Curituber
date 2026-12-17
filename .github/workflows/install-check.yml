@@ -48,7 +48,7 @@ jobs:
       - name: Instalar bibliotecas del sistema y audio dummy para CI
         run: |
           sudo apt-get update
-          sudo apt-get install -y libportaudio2 libgl1 libegl1 libglib2.0-0 pulseaudio
+          sudo apt-get install -y libportaudio2 libgl1 libegl1 libgles2 libglib2.0-0 pulseaudio
           pulseaudio --start --exit-idle-time=-1 || true
 
       - name: Ejecutar instalador de Linux

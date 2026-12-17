@@ -5,7 +5,6 @@ from __future__ import annotations
 import os
 from pathlib import Path
 import unicodedata
-from urllib.parse import quote
 
 import numpy as np
 from PIL import Image
@@ -51,7 +50,7 @@ def _shell_escape(path: Path) -> str:
 
 def test_pasted_path_formats_all_lead_to_the_same_file(accented_image: Path) -> None:
     p = str(accented_image)
-    uri = "file://" + quote(p)
+    uri = accented_image.as_uri()
     assert "%20" in uri and "%C3%A1" in uri and "%C3%B1" in uri
     pastes = [
         p,  # Escrita a mano
@@ -63,7 +62,7 @@ def test_pasted_path_formats_all_lead_to_the_same_file(accented_image: Path) -> 
         uri,  # URI con %20 y acentos codificados
         f"{uri}\n",
         f"'{uri}'",
-        "file://localhost" + quote(p),
+        uri.replace("file:///", "file://localhost/", 1),
         f"\x1b[200~{p}\x1b[201~",  # Pegado entre corchetes sin `readline`
         unicodedata.normalize("NFD", p),  # Acentos descompuestos (macOS)
         f"x-special/nautilus-clipboard\ncopy\n{uri}\n",  # Copiado en Nautilus antiguo
@@ -305,7 +304,7 @@ def test_pick_image_retries_with_a_clear_message(accented_image: Path, tmp_path:
     got = pick_image(ui, title="Importar", intro=["Pega la imagen"], prompt="Ruta: ")
     assert got == accented_image
     text = "\n".join(lines)
-    assert "No existe ese archivo." in text and "Ruta: /no/existe.png" in text
+    assert "No existe ese archivo." in text and f"Ruta: {Path('/no/existe.png')}" in text
     assert "Formato no admitido (.txt)" in text
 
     # Enter vacío vuelve sin elegir nada.
