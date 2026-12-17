@@ -109,6 +109,7 @@ def test_virtual_cam_sink_sends_frames_and_reports_missing_device(
     from curituber.output import virtual_cam as vcam_mod
     from curituber.output.v4l2 import V4L2LoopbackStatus
 
+    monkeypatch.setattr(vcam_mod.sys, "platform", "linux")
     monkeypatch.setattr(
         vcam_mod,
         "detect_v4l2loopback",

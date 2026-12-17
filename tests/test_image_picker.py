@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 import unicodedata
 from urllib.parse import quote
@@ -59,8 +60,6 @@ def test_pasted_path_formats_all_lead_to_the_same_file(accented_image: Path) -> 
         f"'{p}' ",  # Con espacio al final
         f"{p}\n",  # Con salto de línea al final
         f"  {p}\r\n",  # Espacios delante y CRLF
-        _shell_escape(accented_image),  # Espacios y paréntesis escapados con `\`
-        _shell_escape(accented_image) + " ",
         uri,  # URI con %20 y acentos codificados
         f"{uri}\n",
         f"'{uri}'",
@@ -69,6 +68,9 @@ def test_pasted_path_formats_all_lead_to_the_same_file(accented_image: Path) -> 
         unicodedata.normalize("NFD", p),  # Acentos descompuestos (macOS)
         f"x-special/nautilus-clipboard\ncopy\n{uri}\n",  # Copiado en Nautilus antiguo
     ]
+    if os.name != "nt":
+        # En POSIX, `\` escapa espacios y paréntesis; en Windows `\` separa carpetas.
+        pastes.extend([_shell_escape(accented_image), _shell_escape(accented_image) + " "])
     for raw in pastes:
         assert normalize_pasted_path(raw) == accented_image, repr(raw)
         assert image_path_problem(normalize_pasted_path(raw)) is None  # type: ignore[arg-type]
@@ -85,15 +87,16 @@ def test_pasted_path_without_file_on_disk_and_windows_quotes(tmp_path: Path) -> 
     # Windows: comillas dobles y `\` como separador (no es un escape).
     win = normalize_pasted_path('"C:\\Users\\Ana\\Mis imágenes\\pj.png"\r\n')
     assert str(win) == "C:\\Users\\Ana\\Mis imágenes\\pj.png"
-    assert str(normalize_pasted_path("file:///C:/Users/Ana/pj%201.png")) == "C:/Users/Ana/pj 1.png"
+    assert normalize_pasted_path("file:///C:/Users/Ana/pj%201.png") == Path("C:/Users/Ana/pj 1.png")
     # Varios archivos pegados a la vez: se usa el primero.
     first = tmp_path / "a.png"
     Image.new("RGB", (4, 4)).save(first)
     assert normalize_pasted_path(f"{first}\n{tmp_path / 'b.png'}\n") == first
-    # Un nombre con `\` de verdad y escrito a mano se respeta si existe.
-    odd = tmp_path / "raro\\ nombre.png"
-    Image.new("RGB", (4, 4)).save(odd)
-    assert normalize_pasted_path(str(odd)) == odd
+    if os.name != "nt":
+        # En POSIX un nombre con `\` de verdad y escrito a mano se respeta si existe.
+        odd = tmp_path / "raro\\ nombre.png"
+        Image.new("RGB", (4, 4)).save(odd)
+        assert normalize_pasted_path(str(odd)) == odd
     # Comilla sin cerrar escrita a mano: no rompe.
     apos = tmp_path / "it's.png"
     Image.new("RGB", (4, 4)).save(apos)
@@ -223,9 +226,10 @@ def test_line_editor_types_pastes_and_edits() -> None:
 
 def test_complete_path_like_the_shell(accented_image: Path) -> None:
     folder = accented_image.parent
-    assert complete_path(str(folder.parent) + "/añ") == str(folder) + "/"
-    assert complete_path(str(folder) + "/mi") == str(accented_image)
-    assert complete_path(str(folder) + "/nada") == str(folder) + "/nada"
+    sep = os.sep
+    assert complete_path(str(folder.parent) + sep + "añ") == str(folder) + sep
+    assert complete_path(str(folder) + sep + "mi") == str(accented_image)
+    assert complete_path(str(folder) + sep + "nada") == str(folder) + sep + "nada"
     assert complete_path("'" + str(folder)) == "'" + str(folder)  # Con comillas no se toca
 
 
@@ -294,7 +298,8 @@ def test_terminal_capabilities_from_replies_and_environment() -> None:
 def test_pick_image_retries_with_a_clear_message(accented_image: Path, tmp_path: Path) -> None:
     bad = tmp_path / "notas.txt"
     bad.write_text("x")
-    answers = iter(["/no/existe.png", f"'{bad}'", _shell_escape(accented_image) + " "])
+    valid_paste = f'"{accented_image}" ' if os.name == "nt" else _shell_escape(accented_image) + " "
+    answers = iter(["/no/existe.png", f"'{bad}'", valid_paste])
     lines: list[str] = []
     ui = TerminalUI(input_fn=lambda _: next(answers), output_fn=lines.append)
     got = pick_image(ui, title="Importar", intro=["Pega la imagen"], prompt="Ruta: ")

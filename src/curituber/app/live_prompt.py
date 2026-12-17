@@ -157,7 +157,9 @@ class LineEditor:
 
 def complete_path(text: str) -> str:
     """Completa la ruta como Tab en la shell: hasta donde coinciden todas las opciones."""
-    if not text or text[0] in "'\"" or "\\" in text or text.startswith("file:"):
+    if not text or text[0] in "'\"" or text.startswith("file:"):
+        return text
+    if os.sep != "\\" and "\\" in text:
         return text
     found = sorted(glob.glob(glob.escape(os.path.expanduser(text)) + "*"))
     if not found:
