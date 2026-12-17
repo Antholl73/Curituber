@@ -20,9 +20,9 @@
 
 ---
 
-## Instalación rápida (1 paso)
+## Instalación rápida
 
-No necesitas instalar Python ni `git` a mano. El instalador configura `uv`, Python 3.12 y el entorno en modo CPU ligero.
+Ejecuta un solo comando según tu sistema para instalarlo automáticamente.
 
 ### Windows 10 / 11 (PowerShell)
 ```powershell
