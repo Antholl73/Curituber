@@ -3,8 +3,20 @@ name: Comprobar instalacion y pruebas
 on:
   push:
     branches: [main]
+    paths-ignore:
+      - "README.md"
+      - "GEMINI.md"
+      - "docs/**"
   pull_request:
+    paths-ignore:
+      - "README.md"
+      - "GEMINI.md"
+      - "docs/**"
   workflow_dispatch:
+
+concurrency:
+  group: install-check-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   windows:
