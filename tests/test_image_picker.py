@@ -71,8 +71,9 @@ def test_pasted_path_formats_all_lead_to_the_same_file(accented_image: Path) -> 
         # En POSIX, `\` escapa espacios y paréntesis; en Windows `\` separa carpetas.
         pastes.extend([_shell_escape(accented_image), _shell_escape(accented_image) + " "])
     for raw in pastes:
-        assert normalize_pasted_path(raw) == accented_image, repr(raw)
-        assert image_path_problem(normalize_pasted_path(raw)) is None  # type: ignore[arg-type]
+        got = normalize_pasted_path(raw)
+        assert got is not None and got.samefile(accented_image), repr(raw)
+        assert image_path_problem(got) is None
 
 
 def test_pasted_path_without_file_on_disk_and_windows_quotes(tmp_path: Path) -> None:
