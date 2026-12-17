@@ -76,7 +76,35 @@ sudo dnf install git portaudio mesa-libGL mesa-libEGL
 
 ---
 
-## Instalación paso a paso
+## Instalación rápida (1 solo paso)
+
+No necesitas instalar Python ni `git` a mano. El instalador descarga Curituber, instala `uv`, crea el entorno con Python 3.12 (en modo CPU ligero, compatible con cualquier PC) y deja un acceso directo listo.
+
+### Windows 10 / 11 (PowerShell)
+
+Abre **PowerShell** (o **Windows Terminal**) y pega este comando:
+
+```powershell
+irm https://raw.githubusercontent.com/Antholl73/Curituber/main/scripts/install.ps1 | iex
+```
+
+También puedes descargar el proyecto como **ZIP** desde GitHub (*Code → Download ZIP*), descomprimirlo y hacer **doble clic en `scripts\menu.bat`**: la primera vez instalará todo automáticamente y abrirá el menú.
+
+> El instalador crea un acceso directo **Curituber** en tu Escritorio y usa **Windows Terminal** si está disponible.
+
+### Linux / macOS (Apple Silicon)
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/Antholl73/Curituber/main/scripts/install.sh | bash
+```
+
+En Linux, si faltan `portaudio` o `mesa`, el instalador te indicará el comando exacto de tu distribución (`pacman`, `apt` o `dnf`).
+
+---
+
+## Instalación manual paso a paso
+
+Si prefieres hacerlo tú mismo con `git` y `uv`:
 
 ### 1. Instalar `uv`
 
@@ -100,12 +128,11 @@ cd Curituber
 uv sync
 ```
 
-`uv sync` crea el entorno `.venv` con Python 3.12 y todo lo que pide [`pyproject.toml`](pyproject.toml):
-ONNX Runtime (`onnxruntime-gpu` en Linux/Windows, `onnxruntime` en macOS), MediaPipe, OpenCV, ModernGL, GLFW,
-NumPy, SciPy, Pillow, pygltflib, pyvirtualcam, sounddevice y psutil. No tienes que instalar ninguno a mano.
+`uv sync` crea el entorno `.venv` con Python 3.12 y todo lo que pide [`pyproject.toml`](pyproject.toml),
+usando **`onnxruntime` (CPU)** por defecto para que funcione en cualquier PC sin errores de DLLs ni descargas pesadas de CUDA.
 
-Si tienes GPU NVIDIA y quieres que `uv` instale también CUDA y cuDNN, usa `uv sync --extra cuda` en su lugar
-(ver [Usar la GPU](#usar-la-gpu-nvidia-cuda)).
+Si tienes GPU NVIDIA y quieres acelerar también la importación de imágenes con CUDA 13 + cuDNN 9, usa:
+`uv sync --no-group cpu --extra cuda` (ver [Usar la GPU](#usar-la-gpu-nvidia-cuda)).
 
 ### 3. Descargar los modelos de IA
 
@@ -171,19 +198,26 @@ compilado con **CUDA 13** ([requisitos de ONNX Runtime](https://onnxruntime.ai/d
 
 ### Opción A (recomendada): CUDA y cuDNN desde pip
 
-Solo necesitas el **driver** NVIDIA. CUDA 13 y cuDNN 9 se instalan dentro de `.venv` como paquetes `nvidia-*`
+Solo necesitas el **driver** NVIDIA (R580+). CUDA 13 y cuDNN 9 se instalan dentro de `.venv` como paquetes `nvidia-*`
 (es una descarga grande):
 
 ```bash
-uv sync --extra cuda
+uv sync --no-group cpu --extra cuda
 ```
 
+También puedes pasar `-Cuda` al instalador de Windows (`.\scripts\install.ps1 -Cuda`) o `--cuda` en Linux (`./scripts/install.sh --cuda`).
 Curituber los encuentra solo (llama a `onnxruntime.preload_dlls()`), sin tocar `PATH` ni `LD_LIBRARY_PATH`.
-Recuerda poner `--extra cuda` cada vez que vuelvas a ejecutar `uv sync`, o `uv` los quitará.
+Usa `./scripts/menu.sh`, `scripts\menu.bat` o `.venv/bin/curituber` para arrancar sin que `uv run` revierta los extras.
 
 ### Opción B: CUDA y cuDNN instalados en el sistema
 
-Instala el **CUDA Toolkit 13** y **cuDNN 9 para CUDA 13** desde los enlaces de la tabla, y luego `uv sync` normal.
+Instala el **CUDA Toolkit 13** y **cuDNN 9 para CUDA 13** desde los enlaces de la tabla, y luego ejecuta:
+
+```bash
+uv sync --no-group cpu --extra gpu
+```
+
+(En Linux, `./scripts/install.sh` detecta CUDA 13 + cuDNN 9 del sistema automáticamente.)
 
 - **Arch / CachyOS:** `sudo pacman -S cuda cudnn` (hoy los paquetes oficiales son CUDA 13 y cuDNN 9).
 - **Ubuntu / Debian / Fedora:** usa el repositorio de NVIDIA que indica la página de descarga de CUDA y de cuDNN
@@ -378,12 +412,12 @@ El error original también queda guardado en `cache/logs/ultimo_error.txt` (o en
 subcomando para ver también el error original, por ejemplo `uv run curituber --debug import-avatar foto.png`.
 
 **`Could not load library libcudnn...`, `libcudnn.so.9: cannot open shared object file` o `cudnn64_9.dll` no encontrada**
-Falta cuDNN 9 para CUDA 13. Lo más fácil es `uv sync --extra cuda`; o instálalo en el sistema
+Falta cuDNN 9 para CUDA 13. Lo más fácil es `uv sync --no-group cpu --extra cuda`; o instálalo en el sistema
 (ver [Usar la GPU](#usar-la-gpu-nvidia-cuda)). Mientras tanto Curituber sigue funcionando en CPU.
 
 **`libcublasLt.so.13` o `libcudart.so.13` no encontrada / avisa de que usará la CPU aunque tengas NVIDIA**
 Falta CUDA 13 o tienes una versión anterior (CUDA 12 no sirve con `onnxruntime-gpu` 1.32). Usa
-`uv sync --extra cuda` o instala CUDA 13. Si lo instalaste en el sistema en Linux, revisa `LD_LIBRARY_PATH`.
+`uv sync --no-group cpu --extra cuda` o instala CUDA 13. Si lo instalaste en el sistema en Linux, revisa `LD_LIBRARY_PATH`.
 
 **`CUDA driver version is insufficient for CUDA runtime version`**
 El driver es demasiado antiguo para CUDA 13. Actualízalo a la rama R580 o superior (`nvidia-smi` muestra la versión).

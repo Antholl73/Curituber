@@ -11,9 +11,6 @@ dependencies = [
     "mediapipe>=1.3.0",
     "moderngl>=5.11.0",
     "numpy>=1.26.0,<3.0.0",
-    # Desde 1.27 el paquete de PyPI se compila con CUDA 13 y cuDNN 9 (ver README, «Usar la GPU»).
-    "onnxruntime-gpu>=1.27.0; sys_platform == 'linux' or sys_platform == 'win32'",
-    "onnxruntime>=1.20.0; sys_platform == 'darwin'",
     "opencv-contrib-python>=4.10.0",
     "pillow>=10.4.0",
     "psutil>=6.0.0",
@@ -24,14 +21,41 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-# CUDA 13 y cuDNN 9 desde PyPI (paquetes `nvidia-*`), sin instalarlos en el sistema.
+# GPU NVIDIA usando CUDA 13 y cuDNN 9 ya instalados en el sistema (sin descargar paquetes `nvidia-*`).
+gpu = [
+    "onnxruntime-gpu>=1.27.0; sys_platform == 'linux' or sys_platform == 'win32'",
+    "onnxruntime>=1.20.0; sys_platform == 'darwin'",
+]
+# GPU NVIDIA instalando CUDA 13 y cuDNN 9 desde PyPI (paquetes `nvidia-*`), sin instalarlos en el sistema.
 cuda = [
     "onnxruntime-gpu[cuda,cudnn]>=1.27.0; sys_platform == 'linux' or sys_platform == 'win32'",
+    "onnxruntime>=1.20.0; sys_platform == 'darwin'",
 ]
 
 [dependency-groups]
+# Por defecto se instala ONNX Runtime en CPU (ligero y sin problemas de DLLs CUDA).
+cpu = [
+    "onnxruntime>=1.20.0",
+]
 dev = [
     "pytest>=8.0.0",
+]
+
+[tool.uv]
+default-groups = ["cpu", "dev"]
+conflicts = [
+    [
+        { group = "cpu" },
+        { extra = "gpu" },
+    ],
+    [
+        { group = "cpu" },
+        { extra = "cuda" },
+    ],
+    [
+        { extra = "gpu" },
+        { extra = "cuda" },
+    ],
 ]
 
 [project.scripts]
