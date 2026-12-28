@@ -78,6 +78,7 @@ class TerminalMenu(AvatarScreens, VideoScreens, SetupScreens):
         }
         cur_val: str | None = "live"
         while True:
+            self._pull_gpu_notice()
             main_items = self._main_items()
             status = self._status_box()
             shown = spin.panel_for(self.settings.active_glb, len(status) + len(main_items) + 2)

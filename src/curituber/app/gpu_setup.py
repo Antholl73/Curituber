@@ -5,8 +5,13 @@ un subproceso corto con la misma lógica que usan las fases neurales (`_select_p
 
 Problema típico que resuelve: `onnxruntime` (CPU) y `onnxruntime-gpu` instalados a la vez. Ambos
 escriben el mismo módulo `onnxruntime`; si el de CPU se instaló el último, tapa al de GPU y solo
-aparece `CPUExecutionProvider` aunque haya gráfica y CUDA. Pasa al ejecutar `uv sync` o
-`uv run` sin `--no-group cpu` en una instalación con GPU.
+aparece `CPUExecutionProvider` aunque haya gráfica y CUDA. Pasa con cada `uv run` (o `uv sync`
+sin `--no-group cpu`) en una instalación con GPU: uv vuelve a poner el grupo `cpu` por defecto y
+no quita el de GPU. Como tener `onnxruntime-gpu` instalado ya dice que se eligió la gráfica, el
+menú lo repara solo al arrancar (`probe_in_background`), sin preguntar y sin descargar nada.
+
+Nada de esto pide reiniciar: la importación y el video cargan ONNX Runtime en subprocesos nuevos,
+y lo poco que corre en el proceso del menú (proponer puntos) usa siempre la CPU.
 """
 
 from __future__ import annotations
@@ -33,6 +38,23 @@ _PROBE_CODE = (
 _cached_status: GpuStatus | None = None
 _probe_lock = threading.Lock()  # El menú puede comprobarla en segundo plano a la vez
 _background: threading.Thread | None = None
+_phase = ""  # "comprobando" / "reparando" mientras trabaja el hilo de fondo
+auto_repair_message = ""  # Resultado de la reparación automática (el menú lo muestra una vez)
+
+# Paquete que solo instala el extra `cuda` (CUDA y cuDNN desde PyPI): dice qué extra repetir.
+_CUDA_PIP_MARKER = "nvidia-cudnn-cu13"
+_CUDA_DOWNLOAD_NOTE = "unos 1.5 GB la primera vez"
+
+
+@dataclass(frozen=True)
+class GpuAction:
+    """Lo que puede hacer el botón de la gráfica ahora mismo, contado sin jerga."""
+
+    kind: str  # "repair" | "install" | "install_cuda"
+    label: str  # Texto del botón
+    hint: str  # Pista corta al lado del botón
+    extra: str  # Extra de `uv sync` que se instalará (`gpu` o `cuda`)
+    steps: tuple[str, ...]  # Qué va a pasar, para la pantalla de confirmación
 
 
 @dataclass(frozen=True)
@@ -48,6 +70,7 @@ class GpuStatus:
     ort_gpu_installed: bool  # Paquete `onnxruntime-gpu`
     system_cuda_libs: bool  # CUDA (cuBLAS) + cuDNN 9 del sistema
     probe_error: str = ""
+    cuda_pip_installed: bool = False  # CUDA y cuDNN instalados desde PyPI (extra `cuda`)
 
     @property
     def accelerator(self) -> str | None:
@@ -83,6 +106,72 @@ class GpuStatus:
     def recommended_extra(self) -> str:
         """`gpu` si CUDA 13 y cuDNN 9 ya están en el sistema; si no, `cuda` (los baja con pip)."""
         return "gpu" if self.system_cuda_libs else "cuda"
+
+    @property
+    def installed_extra(self) -> str:
+        """El extra con el que se activó la gráfica (repararla con otro borraría CUDA de PyPI)."""
+        if self.cuda_pip_installed:
+            return "cuda"
+        return self.recommended_extra
+
+    @property
+    def problem(self) -> str:
+        """Estado en pocas palabras: en uso, tapada, sin activar, sin CUDA o sin gráfica."""
+        if self.accelerator == "CUDAExecutionProvider":
+            return "en uso (CUDA)"
+        if self.accelerator is not None:
+            return f"en uso ({self.accelerator.replace('ExecutionProvider', '')})"
+        if self.gpu_name is None:
+            return "no hay gráfica NVIDIA"
+        if sys.platform not in ("linux", "win32"):
+            return "este sistema no usa CUDA"
+        if self.has_conflict:
+            return "tapada por el ONNX Runtime de CPU"
+        if not self.ort_gpu_installed:
+            return "sin activar"
+        return "faltan CUDA 13 y cuDNN 9"
+
+    @property
+    def action(self) -> GpuAction | None:
+        """El único arreglo que tiene sentido ahora (None si ya va o no se puede)."""
+        if not self.can_enable:
+            return None
+        if self.has_conflict:
+            extra = self.installed_extra
+            return GpuAction(
+                "repair",
+                "Reparar la gráfica",
+                "unos segundos, sin descargas",
+                extra,
+                (
+                    "Se quita el ONNX Runtime de CPU que tapa al de la gráfica.",
+                    "No descarga nada: el de la gráfica ya está instalado.",
+                ),
+            )
+        if not self.ort_gpu_installed:
+            extra = self.recommended_extra
+            size = (
+                "usa el CUDA 13 y cuDNN 9 que ya tienes"
+                if extra == "gpu"
+                else f"descarga CUDA y cuDNN, {_CUDA_DOWNLOAD_NOTE}"
+            )
+            return GpuAction(
+                "install",
+                "Activar la gráfica",
+                "instala ONNX Runtime GPU",
+                extra,
+                ("Se cambia el ONNX Runtime de CPU por el de la gráfica.", f"Instalación: {size}."),
+            )
+        return GpuAction(
+            "install_cuda",
+            "Instalar CUDA y cuDNN",
+            _CUDA_DOWNLOAD_NOTE,
+            "cuda",
+            (
+                "ONNX Runtime GPU ya está, pero no encuentra CUDA 13 y cuDNN 9.",
+                f"Se instalan dentro de Curituber desde PyPI ({_CUDA_DOWNLOAD_NOTE}).",
+            ),
+        )
 
     def summary(self) -> str:
         """Una línea para el usuario."""
@@ -191,24 +280,65 @@ def _probe_onnxruntime() -> tuple[tuple[str, ...], tuple[str, ...], str, str]:
 
 
 def gpu_status(*, refresh: bool = False) -> GpuStatus:
-    """Estado actual (cacheado en el proceso; `refresh=True` vuelve a consultarlo)."""
+    """Estado actual (cacheado en el proceso; `refresh=True` vuelve a consultarlo).
+
+    Si el hilo de fondo está reparando, espera a que acabe y devuelve el estado ya reparado.
+    """
     with _probe_lock:
         if _cached_status is not None and not refresh:
             return _cached_status
         return _probe_status()
 
 
-def probe_in_background() -> None:
-    """Empieza a comprobar la gráfica en un hilo (el menú no espera; ver `probing()`)."""
+def probe_in_background(*, auto_repair: bool = True) -> None:
+    """Comprueba la gráfica en un hilo y, si un `uv run` la tapó, la repara (ver `probing()`)."""
     global _background
     if _cached_status is not None or probing():
         return
-    _background = threading.Thread(target=gpu_status, name="curi-gpu-probe", daemon=True)
+    _background = threading.Thread(
+        target=_probe_and_repair, args=(auto_repair,), name="curi-gpu-probe", daemon=True
+    )
     _background.start()
 
 
 def probing() -> bool:
     return _background is not None and _background.is_alive()
+
+
+def background_phase() -> str:
+    """«comprobando» o «reparando» mientras trabaja el hilo de fondo; vacío si no hay nada."""
+    return _phase if probing() else ""
+
+
+def wait_ready(timeout: float | None = None) -> None:
+    """Espera a que termine la comprobación o reparación de fondo (antes de lanzar ONNX)."""
+    if _background is not None:
+        _background.join(timeout)
+
+
+def _probe_and_repair(auto_repair: bool) -> None:
+    global _phase, auto_repair_message
+    with _probe_lock:
+        _phase = "comprobando"
+        status = _probe_status()
+        action = status.action
+        if not auto_repair or action is None or action.kind != "repair":
+            return
+        if enable_gpu_command(action.extra) is None:
+            return
+        if sys.platform == "win32" and onnxruntime_loaded_here():
+            return  # Windows no deja cambiar DLL cargadas: lo hará el botón con Curituber cerrado
+        _phase = "reparando"
+        ok, msg = run_enable_gpu(action.extra)
+        fixed = _probe_status()
+        if ok and fixed.using_gpu:
+            auto_repair_message = (
+                "Gráfica reparada: un «uv run» había vuelto a poner el ONNX Runtime de CPU. "
+                "Abre Curituber con ./scripts/menu.sh para que no pase."
+            )
+        else:
+            detail = msg.splitlines()[-1] if (not ok and msg) else fixed.problem
+            auto_repair_message = f"No se pudo reparar la gráfica sola ({detail}): mira «Gráfica»."
 
 
 def _probe_status() -> GpuStatus:
@@ -225,6 +355,7 @@ def _probe_status() -> GpuStatus:
         ort_gpu_installed=_dist_installed("onnxruntime-gpu"),
         system_cuda_libs=_system_cuda_libs(),
         probe_error=err,
+        cuda_pip_installed=_dist_installed(_CUDA_PIP_MARKER),
     )
     return _cached_status
 
