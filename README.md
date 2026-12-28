@@ -1,6 +1,6 @@
 # Curituber
 
-**Character swap 3D en tiempo real desde una sola imagen** (o una hoja de 4 vistas). Pensado para streaming y videollamadas con bajo consumo de RAM y sin exigir GPU dedicada.
+**Convierte una imagen de tu personaje en un avatar 3D y úsalo en vivo con tu cámara o en lugar de una persona en un video.** Pensado para streaming y videollamadas: poca RAM y sin necesidad de gráfica dedicada (si tienes una NVIDIA, la aprovecha).
 
 **Linux** (Wayland/X11) · **Windows 10/11** · **macOS** (Apple Silicon)
 
@@ -12,18 +12,14 @@
 
 ## Qué hace
 
-- **Imagen → Avatar 3D (_One-Shot_):** convierte una foto frontal o una hoja de 4 vistas en un `.glb` riggeado y cacheado. Los modelos pesados corren una sola vez y se liberan antes de pasar a vivo.
-- **Reemplazar personajes en video (_Modo Curis_):** sustituye una o varias personas/personajes en clips de video (personas reales, anime o videojuegos) con selector visual multi-personaje, borrado limpio del fondo manteniendo sombras y oclusiones de primer plano.
-- **Tracking ligero en tiempo real:** cuerpo completo 360° o modo streamer (`stream` / `upper`), manos y dedos individuales, parpadeo y boca sincronizada con cámara + micrófono.
-- **Cambio de avatar en vivo:** alterna entre tus modelos en caché (`1`–`9`, `0`, `N`/`P` o `curituber switch`) sin cerrar la cámara ni OBS, descargando el anterior para ahorrar RAM.
-- **Listo para OBS, Discord, Meet y Zoom:** salida por **cámara virtual** (incluso con `--headless`) o ventana con **fondo transparente real** / chroma verde.
-- **Todo desde una TUI ligera:** menú en terminal con vista previa giratoria, importación pegando rutas, editor visual de puntos y prompts listos para generar hojas con IA.
+- **Imagen → avatar 3D:** una foto frontal o una hoja de 4 vistas se convierte en un `.glb` riggeado (cuerpo, dedos, ojos y boca) que se guarda en caché.
+- **Modo en vivo:** tu cámara y tu micrófono mueven el avatar (cuerpo 360° o encuadre de streamer, manos y dedos, parpadeo y boca). Cambias de avatar sin cerrar la cámara ni OBS y lo sacas por **cámara virtual** o en una ventana con **fondo transparente**.
+- **Modo video (_Modo Curis_):** reemplaza a una o varias personas o personajes de un clip (gente real, anime o videojuegos) por tus avatares. Borra al original del fondo conservando sombras y lo que pasa por delante, y exporta un MP4 con el audio.
+- **Todo desde un menú en terminal:** las mismas pantallas para importar, configurar y generar, con barra de progreso, tiempo estimado y cancelación.
 
 ---
 
 ## Instalación rápida
-
-Ejecuta un solo comando según tu sistema para instalarlo automáticamente.
 
 ### Windows 10 / 11 (PowerShell)
 
@@ -39,7 +35,7 @@ irm https://raw.githubusercontent.com/Antholl73/Curituber/main/scripts/install.p
 curl -fsSL https://raw.githubusercontent.com/Antholl73/Curituber/main/scripts/install.sh | bash
 ```
 
-En **Linux**, instala antes PortAudio y OpenGL/GLES si no los tienes (y `ffmpeg` si usarás edición de video):
+En **Linux**, instala antes PortAudio, OpenGL/GLES y `ffmpeg` (este solo hace falta para el modo video):
 
 ```bash
 sudo pacman -S --needed portaudio mesa ffmpeg                                # Arch / CachyOS
@@ -48,14 +44,14 @@ sudo dnf install portaudio mesa-libGL mesa-libEGL mesa-libGLES ffmpeg       # Fe
 ```
 
 <details>
-<summary><strong>Instalación manual, requisitos y aceleración con GPU NVIDIA (CUDA)</strong></summary>
+<summary><strong>Requisitos, instalación manual y gráfica NVIDIA</strong></summary>
 
-### Requisitos mínimos
+### Requisitos
 
-- **Python 3.12** (lo instala `uv` automáticamente), **OpenGL 3.3**, **webcam** y ~2 GB libres (entorno + modelos IA que se descargan la primera vez).
-- **`ffmpeg`** (opcional, necesario solo para *Reemplazar en video*): en Windows `winget install --id Gyan.FFmpeg -e`, en macOS `brew install ffmpeg`, o el paquete `ffmpeg` en Linux.
-- **Windows:** 64 bits y [Visual C++ Redistributable x64](https://aka.ms/vs/17/release/vc_redist.x64.exe) (`install.ps1` lo instala solo si falta).
-- **macOS:** Apple Silicon (M1+) y macOS 15+. Da permiso de cámara/micrófono a tu terminal en _Ajustes del Sistema → Privacidad y seguridad_.
+- **Python 3.12** (lo instala `uv`), **OpenGL 3.3**, **webcam** y ~2 GB libres para el entorno y los modelos de IA (se descargan la primera vez).
+- **`ffmpeg`** para el modo video: en Windows `winget install --id Gyan.FFmpeg -e`, en macOS `brew install ffmpeg`.
+- **Windows:** 64 bits y [Visual C++ Redistributable x64](https://aka.ms/vs/17/release/vc_redist.x64.exe) (`install.ps1` lo instala si falta).
+- **macOS:** Apple Silicon (M1+) y macOS 15+. Da permiso de cámara y micrófono a tu terminal en _Ajustes del Sistema → Privacidad y seguridad_.
 
 ### Instalación manual con `git` + `uv`
 
@@ -66,23 +62,18 @@ uv sync
 ./scripts/menu.sh   # Linux / macOS  |  scripts\menu.bat en Windows
 ```
 
-### Usar GPU NVIDIA al importar y procesar video (opcional)
+### Gráfica NVIDIA (opcional)
 
-El modo en vivo corre en CPU (MediaPipe) + OpenGL. La GPU NVIDIA acelera la importación inicial de imágenes y el reemplazo en video (SAM 2.1 + LaMa + RTMPose + Depth V2), y requiere driver **R580+** (CUDA 13 + cuDNN 9):
+El modo en vivo va en CPU. La gráfica acelera la importación y, sobre todo, el modo video (unas 5 veces más rápido en una RTX 3050). Necesita driver **R580+** (CUDA 13 + cuDNN 9).
+
+Lo más fácil es activarla desde el menú, en **`[7] Gráfica y modelos IA`**: dice si se está usando y la activa con un clic. A mano:
 
 ```bash
-# Opción A: instala CUDA 13 + cuDNN 9 dentro de .venv desde pip
-uv sync --no-group cpu --extra cuda     # o ./scripts/install.sh --cuda  |  .\scripts\install.ps1 -Cuda
-
-# Opción B: usa CUDA 13 + cuDNN 9 ya instalados en tu sistema
-uv sync --no-group cpu --extra gpu
+uv sync --no-group cpu --extra cuda   # Descarga CUDA 13 + cuDNN 9 en .venv (./scripts/install.sh --cuda)
+uv sync --no-group cpu --extra gpu    # Usa el CUDA 13 + cuDNN 9 que ya tienes instalado
 ```
 
-También puedes hacerlo desde el menú: **`[2] Reemplazar en video → [g] Gráfica`** (o **Diagnóstico → Gráfica**) muestra si se está usando la NVIDIA y, si no, la activa con un clic (detecta si ya tienes CUDA 13 + cuDNN 9 y elige la opción A o B).
-
-> **Ojo:** `uv sync` o `uv run` **sin** `--no-group cpu --extra gpu` (o `cuda`) cambian el ONNX Runtime de GPU por el de CPU, y la gráfica deja de usarse sin avisar. Usa `.venv/bin/curituber`, `./scripts/menu.sh` o `uv run --no-sync`; si ya pasó, la pantalla **Gráfica** lo detecta y lo repara.
-
-Para forzar solo CPU en cualquier momento: `--cpu-only`, menú `[6] → GPU` o `[2] → [g] Gráfica → Usar la gráfica: no`.
+> **Ojo:** un `uv sync` o `uv run` sin esas opciones vuelve a poner el ONNX Runtime de CPU y la gráfica deja de usarse. Abre Curituber con `.venv/bin/curituber`, `./scripts/menu.sh` o `uv run --no-sync`. Si ya pasó, `[7]` lo detecta y lo repara.
 
 </details>
 
@@ -90,16 +81,27 @@ Para forzar solo CPU en cualquier momento: `--cpu-only`, menú `[6] → GPU` o `
 
 ## Cómo se usa
 
-Abre el menú desde el acceso directo del Escritorio, `./scripts/menu.sh`, `scripts\menu.bat` o `curituber`:
+Abre el menú con el acceso directo del Escritorio, `./scripts/menu.sh`, `scripts\menu.bat` o `curituber`. Todas las pantallas funcionan igual: **↑/↓** para moverte, **Enter** para elegir, **←/→** para cambiar un valor, la **tecla entre corchetes** como atajo y **Esc** para volver.
 
 |           Menú principal con vista previa 3D           |                  Importar pegando o escribiendo la ruta                   |
 | :----------------------------------------------------: | :-----------------------------------------------------------------------: |
 | ![Menú interactivo de Curituber](docs/images/menu.png) | ![Pantalla de importación con vista previa](docs/images/image_import.png) |
 
-1. **Importa tu personaje (`[4]`):** pega o escribe la ruta de tu imagen PNG/JPG/WEBP (si necesitas crear una hoja de 4 vistas, copia un prompt desde **`[5]`**).
-2. **Inicia en vivo (`[1]`):** pulsa **`C`** mirando al frente para calibrar tu postura neutra.
-3. **Reemplaza en video (`[2]`):** elige un clip, marca uno o varios personajes en el selector visual (cuerpo o solo cabeza) y exporta el MP4 con audio. Antes de empezar verás el tiempo estimado; durante el proceso, una barra por fase con el tiempo restante (**Esc dos veces** o **Ctrl+C** cancela y lo ya calculado queda guardado). **`[v] Vista previa rápida`** procesa solo los primeros 5 s para comprobar el resultado en poco tiempo.
-4. **Ajusta si hace falta (`[3] → Editar puntos`):** corrige articulaciones, dedos, ojos o boca en el editor visual (tecla **`M`** para cambiar de modo):
+| Menú                       | Para qué                                                                         |
+| :------------------------- | :------------------------------------------------------------------------------- |
+| **`[1]` Avatar en vivo**   | Mover el avatar activo con la cámara.                                             |
+| **`[2]` Reemplazar en video** | Cambiar personajes de un clip por tus avatares (ver [Modo video](#modo-video)). |
+| **`[3]` Mis avatares**     | Elegir el activo, editar sus puntos, reconstruirlo o borrarlo.                    |
+| **`[4]` Importar personaje** | Crear un avatar desde una imagen, una hoja de 4 vistas o un `.glb`.             |
+| **`[5]` Cámara y vista**   | Cámara, encuadre, fondo, seguimiento y cámara virtual del modo en vivo.           |
+| **`[6]` OBS y cámara virtual** | Pasos y comandos listos para copiar según tu sistema.                        |
+| **`[7]` Gráfica y modelos IA** | Activar la NVIDIA y descargar modelos.                                       |
+
+### Crear tu avatar (`[4]`)
+
+1. **Elegir imagen:** pega o escribe la ruta de un PNG, JPG o WEBP. Si quieres una hoja de 4 vistas y no la tienes, **`[p]`** te da prompts listos para pedírsela a una IA.
+2. **Editar puntos** (opcional): corrige articulaciones, dedos, ojos o boca. En la ventana, **`M`** cambia de modo.
+3. **Crear avatar 3D:** la barra muestra cada fase y **Esc dos veces** cancela sin dejar nada a medias. Al terminar ves el resultado y sus avisos, y **`[a]`** lo abre en vivo.
 
 |                                     Cuerpo                                     |                              Cara (ojos y boca)                              |
 | :----------------------------------------------------------------------------: | :--------------------------------------------------------------------------: |
@@ -107,48 +109,66 @@ Abre el menú desde el acceso directo del Escritorio, `./scripts/menu.sh`, `scri
 |                         **Mano izquierda (11 puntos)**                         |                         **Mano derecha (11 puntos)**                         |
 | ![Editor de puntos: mano izquierda](docs/images/reference_point_editor_02.png) | ![Editor de puntos: mano derecha](docs/images/reference_point_editor_03.png) |
 
-> **Consejo:** una hoja de **4 vistas** (frente, espalda y perfiles en pose A sobre fondo blanco liso) genera espalda y volumen reales mucho mejores que una sola imagen.
+> **Consejo:** una hoja de **4 vistas** (frente, espalda y perfiles en pose A sobre fondo blanco liso) da una espalda y un volumen mucho mejores que una sola imagen.
+
+### Modo en vivo (`[1]`)
+
+Pulsa **`C`** mirando al frente para calibrar tu postura neutra.
+
+|           Tecla           | Acción                                                      |
+| :-----------------------: | :---------------------------------------------------------- |
+|          **`C`**          | Calibrar postura neutra (centro, hombros y cabeza)          |
+|          **`F`**          | Cambiar encuadre (automático → stream → medio cuerpo → entero) |
+|          **`B`**          | Fondo de la ventana (transparente → verde → oscuro)         |
+|          **`V`**          | Mostrar u ocultar la cámara en una esquina (PIP)            |
+|          **`O`**          | Fondo de la cámara virtual (verde → oscuro → azul)          |
+|     **`1`–`9` / `0`**     | Cambiar al avatar `1`–`9` de tu caché o al maniquí (`0`)    |
+| **`N` / `]` · `P` / `[`** | Siguiente o anterior avatar                                 |
+|      **`Q` / `Esc`**      | Volver al menú                                              |
+
+Desde fuera de la ventana (atajos globales o `--headless`): `curituber switch 2` (o `0`, `next`, `prev` o un nombre).
 
 ---
 
-## Controles en vivo
+## Modo video
 
-|           Tecla           | Acción                                                  |
-| :-----------------------: | :------------------------------------------------------ |
-|          **`C`**          | Calibrar postura neutra (centro, hombros y cabeza)      |
-|          **`F`**          | Cambiar encuadre (`auto` → `stream` → `upper` → `full`) |
-|          **`B`**          | Fondo de ventana (`transparent` → `green` → `dark`)     |
-|          **`V`**          | Mostrar / ocultar vista previa de webcam (PIP)          |
-|          **`O`**          | Fondo de cámara virtual (`green` → `dark` → `blue`)     |
-|     **`1`–`9` / `0`**     | Cambiar al avatar en caché `1`–`9` o maniquí base (`0`) |
-| **`N` / `]` · `P` / `[`** | Siguiente o anterior avatar disponible                  |
-|      **`Q` / `Esc`**      | Salir al menú                                           |
+Reemplaza personajes de un clip corto (mejor de menos de 30 s) por tus avatares, con su movimiento, su tamaño y la luz de la escena. Desde **`[2]`**:
 
-También puedes cambiar de avatar desde fuera de la ventana (atajos globales o modo `--headless`):
+1. **Elegir clip** (`.mp4`, `.mkv`, `.mov` o `.webm`): los cortes de plano se detectan automáticamente.
+2. **Seleccionar personajes:** en el selector, haz clic sobre cada personaje que quieras cambiar. Puedes elegir, para cada uno, el avatar y si se cambia el **cuerpo** entero o solo la **cabeza**.
+3. **Vista previa rápida** (opcional): genera solo los primeros 5 s para comprobar el resultado.
+4. **Generar video:** antes de empezar ves el tiempo estimado; luego, una barra por fase con lo que falta. **Esc dos veces** o **Ctrl+C** cancela, y lo ya calculado queda guardado. **`[a]`** abre el MP4.
 
-```bash
-curituber switch 2      # Slot 2 en caché (o 0 / next / prev / nombre)
-```
+| En el selector                 | Acción                                      |
+| :----------------------------- | :------------------------------------------ |
+| **Clic izquierdo / derecho**   | Marcar el personaje / excluir una zona      |
+| **Espacio · ←/→ · rueda**      | Reproducir · avanzar frames (Shift: rápido) |
+| **↑/↓**                        | Plano anterior / siguiente                  |
+| **`N` · `Tab` · `Supr`**       | Otro personaje · cambiar de personaje · quitarlo |
+| **`M` · `A`**                  | Cuerpo o cabeza · cambiar de avatar         |
+| **`Z` · `S`**                  | Deshacer · vaciar el plano                  |
+| **Enter · Esc dos veces**      | Guardar la selección · salir sin guardar    |
+
+En **Opciones** eliges si se borra al personaje original del fondo, si se respetan las **oclusiones** (lo que pasa por delante) y, en **Más opciones**, los pasos de análisis (más rápido o más preciso), el tinte de la escena, el margen de tamaño y el lip-sync con el audio.
+
+> Lo pesado (máscaras, fondo y poses) se guarda por clip: cambiar después de avatar o de modo solo repite la composición, en segundos. Con la gráfica activada (`[7]`), todo va varias veces más rápido.
 
 ---
 
 ## OBS, Discord, Meet y Zoom
 
-Consulta los pasos exactos para tu sistema dentro del menú **`[7] OBS y Cámara Virtual`** o con `curituber stream-setup`.
+En **`[6]` OBS y cámara virtual** (o con `curituber stream-setup`) tienes los pasos exactos para tu sistema y los comandos listos para copiar.
 
 <details>
-<summary><strong>Configuración rápida por sistema operativo</strong></summary>
+<summary><strong>Resumen por sistema</strong></summary>
 
-- **Linux (`v4l2loopback` + OBS):**
-  1. Instala `v4l2loopback-dkms` (`pacman`/`apt`) o `v4l2loopback` (`dnf`) y actívalo:
-     ```bash
-     sudo modprobe v4l2loopback devices=1 video_nr=10 card_label="Curituber" exclusive_caps=1 max_buffers=2
-     ```
-  2. Activa **Cámara virtual** en el menú `[6]` y elige **"Curituber"** en Discord, Meet, Zoom u OBS.
-  3. Para **fondo transparente real en OBS**, usa `Fondo ventana = transparent`, `Sin bordes = sí` y captura la ventana `Curituber` (PipeWire en Wayland / XComposite en X11). En **Niri / Hyprland**, copia la regla lista desde el menú `[7]`.
-- **Windows / macOS:**
-  1. Instala **[OBS Studio](https://obsproject.com/)** (incluye _OBS Virtual Camera_) y activa **Cámara virtual** en Curituber.
-  2. Para **fondo transparente en OBS**, activa `transparent` + `Sin bordes` y captura la ventana `Curituber` (en Windows marca _Permitir transparencia_).
+- **Linux (`v4l2loopback`):** instala `v4l2loopback-dkms` (`pacman`/`apt`) o `v4l2loopback` (`dnf`), cárgalo y activa **Cámara virtual** en `[5]`:
+  ```bash
+  sudo modprobe v4l2loopback devices=1 video_nr=10 card_label="Curituber" exclusive_caps=1 max_buffers=2
+  ```
+  Luego elige **«Curituber»** como cámara en Discord, Meet, Zoom u OBS.
+- **Windows / macOS:** instala **[OBS Studio](https://obsproject.com/)** (trae _OBS Virtual Camera_) y activa **Cámara virtual** en `[5]`.
+- **Fondo transparente en OBS:** en `[5]` pon **Fondo ventana: transparente** y **Sin bordes: sí**, y captura la ventana `Curituber` (PipeWire en Wayland, XComposite en X11; en Windows marca _Permitir transparencia_). En **Niri** o **Hyprland**, copia la regla de ventana desde `[6]`.
 
 </details>
 
@@ -160,23 +180,23 @@ Consulta los pasos exactos para tu sistema dentro del menú **`[7] OBS y Cámara
 curituber import-avatar personaje.png --edit-points                   # Importar y ajustar puntos
 curituber avatar --image personaje.png --framing stream --borderless  # Modo streamer para OBS
 curituber avatar --image personaje.png --headless --virtual-cam       # Cámara virtual sin ventana
-curituber swap-video clip.mp4 --select -o salida.mp4                  # Reemplazar personaje en video
-curituber swap-video clip.mp4 --select --preview 5                    # Vista previa de los primeros 5 s
-curituber download-models                                             # Descargar modelos IA (models/)
+curituber swap-video clip.mp4 --select -o salida.mp4                  # Modo video con el selector
+curituber swap-video clip.mp4 --select --preview 5                    # Solo los primeros 5 s
+curituber download-models                                             # Descargar los modelos de IA
 ```
 
 <details>
 <summary><strong>Problemas frecuentes y desarrollo</strong></summary>
 
-- **Error técnico en el menú:** la pantalla de error explica la causa y permite copiar el reporte completo para consultarlo con una IA (también se guarda en `cache/logs/ultimo_error.txt`; en CLI añade `--debug`).
-- **`No se pudo abrir la cámara`:** cierra otras apps que usen la webcam o elige otra en menú `[6] → Cámara (device)` / `--device 1`. En Linux verifica pertenecer al grupo `video`; en Windows/macOS revisa permisos de cámara.
-- **`PortAudio` o `libGLESv2.so.2` no encontrada (Linux):** instala el comando de tu distribución en la sección de [Instalación rápida](#linux--macos-apple-silicon).
-- **Modelos y caché:** los modelos IA se guardan en `models/` (`CURITUBER_MODELS_DIR`) y los avatares `.glb` en `cache/avatars/` (`CURITUBER_CACHE_DIR`).
-- **Pruebas y estilo (desarrollo):**
+- **Algo falla en el menú:** la pantalla de error explica la causa y deja copiar el informe completo para consultarlo con una IA (también queda en `cache/logs/ultimo_error.txt`; en el CLI añade `--debug`).
+- **`No se pudo abrir la cámara`:** cierra otras apps que usen la webcam o elige otra en `[5] → Cámara` (`--device 1` en el CLI). En Linux comprueba que tu usuario está en el grupo `video`; en Windows y macOS, los permisos de cámara.
+- **Falta `PortAudio` o `libGLESv2.so.2` (Linux):** instala los paquetes de tu distribución de la [Instalación rápida](#linux--macos-apple-silicon).
+- **Modelos y caché:** los modelos van en `models/` (`CURITUBER_MODELS_DIR`) y los avatares y videos procesados en `cache/` (`CURITUBER_CACHE_DIR`).
+- **Pruebas y estilo:**
   ```bash
   .venv/bin/pytest -q
   uvx ruff check
   ```
-  Arquitectura interna documentada en [GEMINI.md](GEMINI.md).
+  La arquitectura interna está en [GEMINI.md](GEMINI.md).
 
 </details>

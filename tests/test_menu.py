@@ -8,7 +8,7 @@ import numpy as np
 from PIL import Image
 import pytest
 
-from curituber.app import menu_avatars, menu_setup
+from curituber.app import menu_import
 from curituber.app.menu import TerminalMenu, clean_user_path
 from curituber.assets.mannequin import build_mannequin_glb
 from curituber.avatar.catalog import (
@@ -145,21 +145,23 @@ def test_terminal_menu_import_edit_delete_configure_and_run(
             final_rss_mb=315.0,
         )
 
-    monkeypatch.setattr(menu_avatars, "build_or_load_avatar", fake_build)
+    monkeypatch.setattr(menu_import, "build_or_load_avatar", fake_build)
     monkeypatch.setattr("curituber.app.avatar_runner.run_avatar_loop", fake_run_avatar)
     monkeypatch.setattr(
-        menu_avatars, "propose_points", lambda *a, **k: dict.fromkeys(EDITABLE_POINTS, (0.5, 0.5))
+        menu_import, "propose_points", lambda *a, **k: dict.fromkeys(EDITABLE_POINTS, (0.5, 0.5))
     )
     monkeypatch.setattr(
         "curituber.app.points_editor.edit_points", lambda img, pts: {**pts, "nariz": (0.5, 0.2)}
     )
 
     # Secuencia en el menú:
-    # - Opción 3 (Mis avatares) -> #1 (old_glb) -> [3] editar puntos -> reconstruir [s] -> eliminar old_glb [s] -> [0] volver
-    # - Opción 6 (Cámara y vista) -> [2] cambiar fondo (transparent->green), [3] PIP (sí->no), Enter volver
-    # - Opción 1 (Avatar en vivo con el modelo activo new_glb)
-    # - Opción 3 (Mis avatares) -> #1 (new_glb) -> [6] eliminar -> [s] confirmar -> [n] no borrar puntos -> [0] volver
-    # - Opción 0 (salir)
+    # - [3] Mis avatares -> #1 (old_glb) -> [3] editar puntos -> reconstruir [s] -> borrar old_glb [s]
+    #   -> la pantalla sigue en el avatar nuevo (con su aviso) -> [0] volver -> [0] volver
+    # - [5] Cámara y vista -> [5] fondo (transparente -> verde), [6] cámara en esquina (sí -> no), Enter volver
+    # - [1] Avatar en vivo con el modelo activo (new_glb)
+    # - [3] Mis avatares -> #1 (new_glb) -> [6] eliminar -> [s] confirmar -> [n] no borrar puntos -> [0] volver
+    # - [4] Importar personaje -> [1] elegir imagen -> ruta -> [3] crear avatar -> [0] volver
+    # - [0] salir
     answers = iter(
         [
             "3",
@@ -168,9 +170,10 @@ def test_terminal_menu_import_edit_delete_configure_and_run(
             "s",
             "s",
             "0",
+            "0",
+            "5",
+            "5",
             "6",
-            "2",
-            "3",
             "",
             "1",
             "3",
@@ -178,6 +181,11 @@ def test_terminal_menu_import_edit_delete_configure_and_run(
             "6",
             "s",
             "n",
+            "0",
+            "4",
+            "1",
+            str(src_img),
+            "3",
             "0",
             "0",
         ]
@@ -191,12 +199,15 @@ def test_terminal_menu_import_edit_delete_configure_and_run(
     assert menu.run() == 0
 
     assert not old_glb.exists()
-    assert not new_glb.exists()
+    assert new_glb.exists()  # Borrado en «Mis avatares» y creado otra vez en «Importar»
+    assert menu.settings.active_glb == new_glb
     assert len(launched) == 1
     assert launched[0]["glb_path"] == new_glb
     assert launched[0]["bg_mode"] == "green"
     assert launched[0]["show_cam"] is False
-    assert any("aviso simulado" in line for line in lines)
+    assert any("anterior eliminada) · 1 aviso(s)" in line for line in lines)
+    assert any("Crear avatar 3D" in line for line in lines)  # Recuadro de la tarea con barra
+    assert any("aviso simulado" in line for line in lines)  # Resultado en la cabecera de Importar
 
 
 def test_menu_arrow_navigation_boxes_and_ai_prompt_copy(
@@ -213,13 +224,14 @@ def test_menu_arrow_navigation_boxes_and_ai_prompt_copy(
     assert all(visible_width(line) == 64 for line in box)
 
     # 2) Navegación real con flechas saltando automáticamente las cabeceras de sección:
-    #    - 5x DOWN -> [6] Cámara y vista (live->video->avatars->import->prompts->config), ENTER
-    #      -> DOWN (encuadre->fondo) -> RIGHT cambia fondo (transparent->green), ESC vuelve
-    #    - 1x UP -> [5] Prompts para hojas IA, ENTER -> DOWN (prompt español), ENTER copia, ESC vuelve
+    #    - 4x DOWN -> [5] Cámara y vista (live->video->avatars->import->config), ENTER
+    #      -> 4x DOWN (cámara->espejo->probar->encuadre->fondo) -> RIGHT (transparente->verde), ESC
+    #    - 1x UP -> [4] Importar personaje, ENTER -> atajo [p] Prompts -> DOWN (prompt español),
+    #      ENTER copia, ESC vuelve a Importar, ESC vuelve al menú
     #    - ESC sale del menú
     copied: list[str] = []
     monkeypatch.setattr(
-        menu_setup, "copy_to_clipboard", lambda txt: (copied.append(txt) or True, "wl-copy")
+        menu_import, "copy_to_clipboard", lambda txt: (copied.append(txt) or True, "wl-copy")
     )
 
     keys = iter(
@@ -228,15 +240,19 @@ def test_menu_arrow_navigation_boxes_and_ai_prompt_copy(
             "DOWN",
             "DOWN",
             "DOWN",
-            "DOWN",
             "ENTER",
+            "DOWN",
+            "DOWN",
+            "DOWN",
             "DOWN",
             "RIGHT",
             "ESC",
             "UP",
             "ENTER",
+            "p",
             "DOWN",
             "ENTER",
+            "ESC",
             "ESC",
             "ESC",
         ]
@@ -345,23 +361,23 @@ def test_menu_video_flow_options_and_cache(
     # Flujo completo en [2] Reemplazar en video:
     # - [2] abrir Video -> [1] Elegir clip -> ruta clip
     # - [2] Seleccionar personajes (mock picker)
-    # - [4] Cambiar modo (body -> head), [5] Fondo (borrar -> mantener), [6] Oclusiones (sí -> no)
-    # - [7] Más opciones -> [6] Tinte (25% -> 40%), [7] Margen (1.12 -> 1.20), [0] volver
-    # - [3] Generar video -> [0] volver -> [0] salir
+    # - [5] Cambiar modo (body -> head), [6] Fondo (borrar -> mantener), [7] Oclusiones (sí -> no)
+    # - [8] Más opciones -> [7] Tinte (25% -> 40%), [8] Margen (1.12 -> 1.20), [0] volver
+    # - [4] Generar video -> [0] volver -> [0] salir
     answers = iter(
         [
             "2",
             "1",
             str(clip),
             "2",
-            "4",
             "5",
             "6",
             "7",
-            "6",
+            "8",
             "7",
+            "8",
             "0",
-            "3",
+            "4",
             "0",
             "0",
         ]

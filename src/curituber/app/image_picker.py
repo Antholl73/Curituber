@@ -20,7 +20,7 @@ from curituber.app.term_preview import side_by_side
 from curituber.app.tui import TerminalUI, pad_line
 
 
-def _image_facts(path: Path) -> str:
+def image_facts(path: Path) -> str:
     """`nombre · 604×900 px · 104 KB` (solo lee la cabecera de la imagen)."""
     from PIL import Image
 
@@ -31,7 +31,7 @@ def _image_facts(path: Path) -> str:
     return f"{path.name} · {w}×{h} px · {weight}"
 
 
-def _short_folder(folder: Path) -> str:
+def short_folder(folder: Path) -> str:
     """Carpeta con `~` en vez de la carpeta personal (cabe más en el recuadro)."""
     try:
         return "~" + os.sep + str(folder.relative_to(Path.home()))
@@ -111,11 +111,11 @@ class _LiveScreen:
         elif problem is not None:
             self._status(self.ui.dim(problem))
         else:
-            self._status(f"{self.ui.ok('✓')} {_image_facts(path)}")
+            self._status(f"{self.ui.ok('✓')} {image_facts(path)}")
             try:
                 self._write(self.panel.draw(path, 1))
             except (OSError, ValueError):  # La vista previa nunca impide importar
-                self._status(f"{self.ui.ok('✓')} {_image_facts(path)} (sin vista previa)")
+                self._status(f"{self.ui.ok('✓')} {image_facts(path)} (sin vista previa)")
         self.path = path if ok else None
         self._checked = (text, ok)
         return ok
@@ -155,7 +155,7 @@ def _live_pick(ui: TerminalUI, *, title: str, intro: list[str], prompt: str) -> 
 
 def show_image_preview(ui: TerminalUI, panel: PreviewPanel, path: Path, title: str) -> None:
     """Recuadro con los datos de `path` y, a su derecha, la imagen (si la terminal deja)."""
-    lines = [f"Imagen  : {_image_facts(path)}", f"Carpeta : {_short_folder(path.parent)}"]
+    lines = [f"Imagen  : {image_facts(path)}", f"Carpeta : {short_folder(path.parent)}"]
     if panel.frame is None:
         if panel.mode != "off":
             lines.append(ui.dim("Vista previa: amplía la terminal para verla."))

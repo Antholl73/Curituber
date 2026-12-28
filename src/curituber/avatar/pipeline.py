@@ -6,12 +6,13 @@ la malla: eso vive en `builder.py` y solo existe dentro del subproceso efímero.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 import hashlib
 from pathlib import Path
-import subprocess
 import sys
 import tempfile
+import threading
 import time
 
 from curituber.assets.mannequin import get_cache_dir
@@ -28,8 +29,22 @@ from curituber.avatar.pose_points import (
     points_path,
     save_points,
 )
+from curituber.core.tasks import (
+    ProgressEvent,
+    TaskCancelled,
+    WorkerFailed,
+    run_worker_process,
+)
 
 PIPELINE_VERSION = "oneshot-v27"
+
+# Fases de la importación en el orden en que `builder.convert_image` las avisa.
+IMPORT_STAGES: tuple[tuple[str, str], ...] = (
+    ("vision", "Recorte, profundidad y pose"),
+    ("face", "Proporciones y cara"),
+    ("mesh", "Malla 3D y texturas"),
+    ("save", "Revisión y guardado"),
+)
 
 
 @dataclass(frozen=True)
@@ -91,26 +106,55 @@ def _describe(glb_path: Path, started: float, *, cached: bool) -> AvatarBuildRes
     )
 
 
-class ImporterError(RuntimeError):
+class ImporterError(WorkerFailed):
     """Falló el subproceso de importación; `details` guarda toda su salida (con la traza)."""
 
-    def __init__(self, message: str, details: str = "") -> None:
-        super().__init__(message)
-        self.details = details
+
+class ImportCancelled(TaskCancelled):
+    """El usuario canceló la importación (Esc dos veces o Ctrl+C)."""
 
 
-def _run_worker(cmd: list[str]) -> None:
+def _run_worker(
+    cmd: list[str],
+    *,
+    on_progress: Callable[[int, int], None] | None = None,
+    on_idle: Callable[[], None] | None = None,
+    cancel_event: threading.Event | None = None,
+) -> None:
+    """Ejecuta el importador en un subproceso (sin la terminal como entrada)."""
     try:
-        # Sin la terminal como entrada: el importador nunca se queda con las teclas del menú.
-        subprocess.run(cmd, check=True, capture_output=True, text=True, stdin=subprocess.DEVNULL)
-    except subprocess.CalledProcessError as exc:
-        output = "\n".join(part for part in (exc.stdout, exc.stderr) if part).strip()
-        lines = output.splitlines()
-        if exc.returncode == -9:  # El sistema lo mató: casi siempre por falta de memoria
-            reason = "el sistema cerró el proceso de golpe (SIGKILL, ¿sin memoria?)"
-        else:
-            reason = lines[-1] if lines else f"código de salida {exc.returncode}"
-        raise ImporterError(f"Error en el importador: {reason}", output) from exc
+        run_worker_process(
+            cmd,
+            on_progress=on_progress,
+            on_idle=on_idle,
+            cancel_event=cancel_event,
+            cancel_message="Importación cancelada.",
+        )
+    except TaskCancelled as exc:
+        raise ImportCancelled(str(exc)) from exc.__cause__
+    except WorkerFailed as exc:
+        raise ImporterError(f"Error en el importador: {exc}", exc.details, exc.returncode) from exc
+
+
+class _StageReporter:
+    """Traduce el número de fase del importador a `ProgressEvent` y refresca el reloj."""
+
+    def __init__(self, callback: Callable[[ProgressEvent], None]) -> None:
+        self._callback = callback
+        self._last: ProgressEvent | None = None
+
+    def stage(self, index: int, _total: int = len(IMPORT_STAGES)) -> None:
+        n = len(IMPORT_STAGES)
+        if index >= n:  # Terminado: quien muestra el progreso cierra la última fase
+            self._last = None
+            return
+        key, label = IMPORT_STAGES[max(0, index)]
+        self._last = ProgressEvent(max(0, index) + 1, n, key, label, 0, 0)
+        self._callback(self._last)
+
+    def idle(self) -> None:
+        if self._last is not None and self._last.indeterminate:
+            self._callback(self._last)
 
 
 def build_or_load_avatar(
@@ -126,8 +170,15 @@ def build_or_load_avatar(
     grid_height: int = 160,
     max_tex_dim: int = 896,
     isolate_process: bool = True,
+    on_progress: Callable[[ProgressEvent], None] | None = None,
+    cancel_event: threading.Event | None = None,
 ) -> AvatarBuildResult:
-    """Convierte una imagen única a avatar .glb riggeado o reutiliza el archivo en caché."""
+    """Convierte una imagen única a avatar .glb riggeado o reutiliza el archivo en caché.
+
+    - `on_progress(ProgressEvent)`: fase en curso (`IMPORT_STAGES`); sin % dentro de cada fase.
+    - `cancel_event` o Ctrl+C cortan el subproceso y lanzan `ImportCancelled` (el .glb se
+      escribe de forma atómica: nunca queda uno a medias en el caché).
+    """
     t0 = time.perf_counter()
     src = Path(image_path)
     if not src.exists():
@@ -148,6 +199,7 @@ def build_or_load_avatar(
     if output_path is None and not force and target_glb.exists():
         return _describe(target_glb, t0, cached=True)
 
+    reporter = _StageReporter(on_progress) if on_progress is not None else None
     if isolate_process:
         cmd = [
             sys.executable,
@@ -173,7 +225,19 @@ def build_or_load_avatar(
             cmd.append("--force-matting")
         if not prefer_gpu:
             cmd.append("--cpu-only")
-        _run_worker(cmd)
+        if reporter is not None:
+            cmd.append("--progress")
+            reporter.stage(0)  # Arrancar Python y cargar modelos ya cuenta como primera fase
+        try:
+            _run_worker(
+                cmd,
+                on_progress=reporter.stage if reporter is not None else None,
+                on_idle=reporter.idle if reporter is not None else None,
+                cancel_event=cancel_event,
+            )
+        except ImportCancelled:
+            target_glb.with_suffix(".glb.part").unlink(missing_ok=True)
+            raise
         return _describe(target_glb, t0, cached=False)
 
     from curituber.avatar.builder import convert_image  # Carga ONNX: solo aquí
@@ -188,6 +252,7 @@ def build_or_load_avatar(
         prefer_gpu=prefer_gpu,
         grid_height=grid_height,
         max_tex_dim=max_tex_dim,
+        on_stage=reporter.stage if reporter is not None else None,
     )
     return _describe(target_glb, t0, cached=False)
 

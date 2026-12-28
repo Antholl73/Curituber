@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from pathlib import Path
 
 from curituber.assets.models import MODEL_SPECS, ensure_models, get_models_dir
@@ -78,8 +79,19 @@ def convert_image(
     prefer_gpu: bool,
     grid_height: int,
     max_tex_dim: int,
+    on_stage: Callable[[int], None] | None = None,
 ) -> None:
-    """Imagen -> recorte y pose -> rasgos faciales -> partes -> malla riggeada -> .glb."""
+    """Imagen -> recorte y pose -> rasgos faciales -> partes -> malla riggeada -> .glb.
+
+    `on_stage(i)` avisa al empezar cada fase de `pipeline.IMPORT_STAGES` (y con `i = total` al
+    terminar); solo informa, no cambia nada del resultado.
+    """
+
+    def _stage(i: int) -> None:
+        if on_stage is not None:
+            on_stage(i)
+
+    _stage(0)
     paths = _model_paths(["isnet", "depth_small", "pose_art", "face"], models_dir, auto_download)
     face_path = paths["face"] if paths["face"].is_file() else None
     seen = extract_reference_vision(
@@ -92,6 +104,7 @@ def convert_image(
         prefer_gpu=prefer_gpu,
         max_dim=max_tex_dim,
     )
+    _stage(1)
     layout = infer_character_layout(seen.alpha, seen.pose_keypoints, depth=seen.depth)
     has_manual_chin = (
         seen.pose_keypoints is not None
@@ -110,6 +123,7 @@ def convert_image(
         manual_sizes=face_sizes_in_crop(manual_points, seen.views.front.crop_box),
     )
     layout = face_feats.apply_to_layout(layout)
+    _stage(2)
     several = seen.views.count > 1
     detail = VIEWS_DETAIL if several else 1.0
     body = sample_body(seen.alpha, layout, grid_height=round(grid_height * detail))
@@ -122,6 +136,7 @@ def convert_image(
         mesh, atlas = build_from_image(
             seen.rgba, seen.alpha, seen.depth, layout, body, manual_fingers=manual_fingers
         )
+    _stage(3)
     notes = (
         review_views(seen.views)
         + list(review_import(seen.alpha, layout, body.parts))
@@ -143,3 +158,4 @@ def convert_image(
             "source_image": str(image.resolve()),
         },
     )
+    _stage(4)

@@ -1,7 +1,15 @@
-"""Base del menú de terminal: preferencias de la sesión, cabecera de estado y lanzar en vivo.
+"""Base del menú de terminal: preferencias, piezas comunes de las pantallas y lanzar en vivo.
 
-Las pantallas se reparten en dos mezclas (`menu_avatars.py` y `menu_setup.py`) que heredan de
-`MenuBase`; `menu.py` las une en `TerminalMenu` con el bucle principal.
+Todas las pantallas se construyen igual para que el menú se vea de una pieza:
+- arriba, un recuadro con el nombre de la pantalla, su contexto y el último aviso (`_screen_box`);
+- debajo, la lista de opciones sin título, agrupada en secciones (`PASOS`, `OPCIONES`...), con
+  las filas de valores alineadas (`setting_item`) y `[0] Volver` al final (`back_items`);
+- el mismo pie de teclas (`FOOTER_PICK` o `FOOTER_SETTINGS`);
+- las tareas largas (importar, generar video) con la misma barra y Esc dos veces para cancelar
+  (`_run_task`).
+
+Las pantallas se reparten en mezclas (`menu_avatars.py`, `menu_import.py`, `menu_video.py`,
+`menu_setup.py`, `menu_gpu.py`) que heredan de `MenuBase`; `menu.py` las une en `TerminalMenu`.
 """
 
 from __future__ import annotations
@@ -9,26 +17,41 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
+import threading
+from typing import Any, TypeVar
 
 from curituber.app.pasted_path import normalize_pasted_path
-from curituber.app.tui import MenuItem, TerminalUI
+from curituber.app.tui import MenuItem, TerminalUI, menu_section
 from curituber.assets.mannequin import ensure_default_mannequin
-from curituber.avatar.catalog import CachedAvatar, cache_summary, inspect_cached_avatar
+from curituber.avatar.catalog import CachedAvatar, inspect_cached_avatar
 from curituber.output.platform_setup import PlatformInfo, detect_platform
 
 BG_CHOICES = ("transparent", "green", "dark")
 VCAM_BG_CHOICES = ("green", "dark", "blue")
+BG_LABELS = {"transparent": "transparente", "green": "verde", "dark": "oscuro"}
+VCAM_BG_LABELS = {"green": "verde", "dark": "oscuro", "blue": "azul"}
 FRAMING_CHOICES = ("auto", "stream", "upper", "full")
 FRAMING_LABELS = {
-    "auto": "auto",
+    "auto": "automático",
     "stream": "stream (abdomen arriba)",
-    "upper": "upper (medio cuerpo)",
-    "full": "full (cuerpo entero)",
+    "upper": "medio cuerpo",
+    "full": "cuerpo entero",
 }
+FRAMING_SHORT = {"auto": "auto", "stream": "stream", "upper": "medio cuerpo", "full": "entero"}
 POSE_CHOICES = ("full", "lite")
+POSE_LABELS = {"full": "completo (más preciso)", "lite": "ligero (más rápido)"}
 HANDS_CHOICES = ("auto", "always", "off")
+HANDS_LABELS = {"auto": "automático", "always": "siempre", "off": "no"}
 OS_ORDER = ("linux", "windows", "macos")
 OS_LABELS = {"linux": "Linux", "windows": "Windows", "macos": "macOS"}
+
+FOOTER_PICK = "↑/↓ mover · Enter elegir · Esc volver"
+FOOTER_SETTINGS = "↑/↓ mover · Enter elegir · ←/→ cambiar · Esc volver"
+CANCEL_HINT = "Esc dos veces o Ctrl+C: cancelar"
+_LABEL_WIDTH = 17  # Ancho de la etiqueta en las filas «Etiqueta : valor» de las listas
+_INFO_WIDTH = 13  # Ancho de la etiqueta en los recuadros de cabecera
+
+T = TypeVar("T")
 
 
 @dataclass
@@ -76,6 +99,28 @@ def face_label(has_mouth: bool) -> str:
     return "boca" if has_mouth else "sin boca"
 
 
+def yes_no(flag: bool) -> str:
+    return "sí" if flag else "no"
+
+
+def setting_item(value: str, label: str, current: str, *, key: str, hint: str = "") -> MenuItem:
+    """Fila de un ajuste, `Etiqueta        : valor`, alineada con las demás de cualquier pantalla."""
+    return MenuItem(value, f"{label:<{_LABEL_WIDTH}} : {current}", key=key, hint=hint)
+
+
+def info_line(ui: TerminalUI, label: str, value: str) -> str:
+    """Línea de un recuadro de cabecera, `Etiqueta : valor`, con la etiqueta en negrita."""
+    return f"{ui.bold(f'{label:<{_INFO_WIDTH}}')} : {value}"
+
+
+def back_items(*before: MenuItem, label: str = "Volver") -> list[MenuItem]:
+    """Separador, las opciones de `before` (p. ej. «Limpiar caché») y `[0] Volver`.
+
+    Así terminan todas las listas del menú.
+    """
+    return [menu_section("---"), *before, MenuItem("back", label, key="0")]
+
+
 def find_index(items: list[MenuItem], value: str | None, fallback: int = 0) -> int:
     """Índice de la opción `value` (para dejar el cursor donde estaba)."""
     if value is None:
@@ -105,6 +150,109 @@ class MenuBase:
         self._platform = platform_info or detect_platform()
         self._ui = TerminalUI(input_fn=input_fn, output_fn=output_fn, key_fn=key_fn)
         self._status: tuple[str, str] | None = None
+
+    # --- Piezas comunes de las pantallas ----------------------------------------------------
+
+    def _status_lines(self) -> list[str]:
+        """Último aviso (✓, ! o ✗) para el pie de cualquier recuadro de cabecera."""
+        if self._status is None:
+            return []
+        lvl, msg = self._status
+        if lvl == "ok":
+            tag = self._ui.ok("✓")
+        elif lvl == "warn":
+            tag = self._ui.warn("!")
+        else:
+            tag = self._ui.err("✗")
+        return ["---", f"{tag} {msg}"]
+
+    def _screen_box(self, title: str, lines: list[str], width: int | None = None) -> list[str]:
+        """Recuadro de cabecera de una pantalla: su contexto y, debajo, el último aviso."""
+        return self._ui.render_box(title, [*lines, *self._status_lines()], width=width)
+
+    def _screen(
+        self,
+        title: str,
+        context: list[str],
+        items: list[MenuItem],
+        *,
+        current: str | None = None,
+        settings: bool = False,
+        footer: str | None = None,
+        preview_fn: Callable[[MenuItem, int], list[str]] | None = None,
+    ) -> tuple[str | None, str]:
+        """Dibuja una pantalla estándar y devuelve `(opción, acción)`; Esc = `back`.
+
+        `settings=True` deja cambiar los valores con ←/→ (la acción es `LEFT` o `RIGHT`).
+        """
+        return self._ui.select(
+            "",
+            items,
+            header_boxes=[self._screen_box(title, context)],
+            initial=find_index(items, current),
+            cancel_value="back",
+            allow_left_right=settings,
+            footer=footer or (FOOTER_SETTINGS if settings else FOOTER_PICK),
+            preview_fn=preview_fn,
+        )
+
+    def _read_key_timeout(self, timeout: float) -> str:
+        from curituber.app.keys import read_key
+
+        return read_key(timeout)
+
+    def _run_task(
+        self,
+        title: str,
+        info: list[str],
+        work: Callable[[Callable[[Any], None], threading.Event], T],
+        *,
+        cancelled_text: str,
+    ) -> T | None:
+        """Ejecuta una tarea larga con el recuadro de datos, la barra por fases y la cancelación.
+
+        `work(on_progress, cancel_event)` hace el trabajo; si el usuario cancela (Esc dos veces o
+        Ctrl+C) se deja `cancelled_text` como aviso y se devuelve None.
+        """
+        from curituber.app.progress_ui import EscCancelWatcher, StageProgressPrinter
+        from curituber.core.tasks import TaskCancelled
+
+        self._ui.emit_lines(
+            ["", *self._ui.render_box(title, [*info, "---", self._ui.dim(CANCEL_HINT)])]
+        )
+        inline = self._ui.real_terminal
+        printer = StageProgressPrinter(
+            lambda line: self._ui.emit_lines([line]), inline=inline, width=self._ui.box_width()
+        )
+        cancel = threading.Event()
+        watcher = (
+            EscCancelWatcher(
+                cancel,
+                self._read_key_timeout,
+                on_first_press=lambda: printer.set_note("Esc otra vez para cancelar"),
+                on_cancel=lambda: printer.set_note("cancelando…"),
+            )
+            if inline
+            else None
+        )
+        try:
+            with self._ui.busy():
+                if watcher is not None:
+                    watcher.__enter__()
+                try:
+                    result = work(printer, cancel)
+                finally:
+                    if watcher is not None:
+                        watcher.__exit__(None, None, None)
+        except TaskCancelled:
+            printer.close(success=False)
+            self._set_status("warn", cancelled_text)
+            return None
+        except BaseException:
+            printer.close(success=False)
+            raise
+        printer.close()
+        return result
 
     def _set_status(self, level: str, text: str) -> None:
         """Mensaje de estado (`ok`, `warn` o `err`); en modo texto se imprime ya."""
@@ -137,33 +285,39 @@ class MenuBase:
             extras.append(f"{info.view_count} vistas")
         return f"{info.name} ({', '.join(extras)})"
 
+    def _gpu_menu_label(self) -> str:
+        """Estado corto de la gráfica para listas y cabeceras (sin lanzar la comprobación lenta)."""
+        from curituber.app import gpu_setup
+
+        if not self.settings.prefer_gpu:
+            return "desactivada (solo CPU)"
+        status = gpu_setup._cached_status
+        if status is None:
+            return "comprobando…" if gpu_setup.probing() else "sin comprobar"
+        if status.using_gpu:
+            return f"sí · {status.gpu_name or status.accelerator}"
+        if status.can_enable:
+            return "sin usar (se puede activar)"
+        return "no disponible (CPU)"
+
     def _status_box(self, width: int | None = None) -> list[str]:
-        """Recuadro de cabecera: avatar activo, ajustes en vivo, sistema y aviso."""
-        n_av, total_mb, _ = cache_summary(self.cache_dir)
+        """Recuadro del menú principal: avatar activo, ajustes en vivo, sistema y aviso."""
         s = self.settings
-        pip = "sí" if s.show_cam else "no"
-        vcam_tag = f" · VCam={s.vcam_bg}" if s.virtual_cam else ""
-        lines = [
-            f"{self._ui.bold('Avatar activo')} : {self._active_label()}",
-            (
-                f"{self._ui.bold('En vivo')}       : encuadre={s.framing} · fondo={s.bg_mode} · "
-                f"PIP={pip}{vcam_tag}"
-            ),
-            (
-                f"{self._ui.bold('Sistema')}       : {self._platform.os_label} · caché={n_av} "
-                f"({total_mb:.1f} MB)"
-            ),
+        live = [
+            f"encuadre {FRAMING_SHORT.get(s.framing, s.framing)}",
+            f"fondo {BG_LABELS.get(s.bg_mode, s.bg_mode)}",
         ]
-        if self._status is not None:
-            lvl, msg = self._status
-            if lvl == "ok":
-                tag = self._ui.ok("✓")
-            elif lvl == "warn":
-                tag = self._ui.warn("!")
-            else:
-                tag = self._ui.err("✗")
-            lines.extend(("---", f"{tag} {msg}"))
-        return self._ui.render_box("CURITUBER", lines, width=width)
+        if s.show_cam:
+            live.append("cámara PIP")
+        if s.virtual_cam:
+            live.append(f"VCam {VCAM_BG_LABELS.get(s.vcam_bg, s.vcam_bg)}")
+        lines = [
+            info_line(self._ui, "Avatar activo", self._active_label()),
+            info_line(self._ui, "En vivo", " · ".join(live)),
+            info_line(self._ui, "Sistema", self._platform.os_label),
+            info_line(self._ui, "Gráfica", self._gpu_menu_label()),
+        ]
+        return self._screen_box("CURITUBER", lines, width=width)
 
     def _launch_avatar(self, glb: Path | None) -> None:
         """Inicia el modo en vivo con `glb` (o el maniquí) y resume FPS y RAM."""

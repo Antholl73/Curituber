@@ -176,6 +176,7 @@ def test_oneshot_onnx_pipeline_and_cache_reuse(tmp_path: Path) -> None:
     expected_path = compute_avatar_cache_path(
         img_path, cache_dir=cache_dir, grid_height=80, max_tex_dim=320
     )
+    stages: list[tuple[int, int, str]] = []
     res1 = build_or_load_avatar(
         img_path,
         cache_dir=cache_dir,
@@ -183,7 +184,11 @@ def test_oneshot_onnx_pipeline_and_cache_reuse(tmp_path: Path) -> None:
         prefer_gpu=False,
         grid_height=80,
         max_tex_dim=320,
+        on_progress=lambda ev: stages.append((ev.phase_index, ev.phase_count, ev.phase_key)),
     )
+    # El subproceso avisa de cada fase en orden (sin repetir ni saltarse ninguna).
+    seen = list(dict.fromkeys(stages))
+    assert seen == [(1, 4, "vision"), (2, 4, "face"), (3, 4, "mesh"), (4, 4, "save")]
     assert res1.cached is False
     assert res1.glb_path == expected_path
     assert res1.glb_path.exists()

@@ -9,7 +9,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from curituber.app.friendly_errors import FriendlyError, text_for_ai
-from curituber.app.tui import MenuItem, TerminalUI, copy_to_clipboard, wrap_lines
+from curituber.app.tui import MenuItem, TerminalUI, copy_to_clipboard, menu_section, wrap_lines
 
 
 def _short(path: Path) -> str:
@@ -47,11 +47,12 @@ def show_error(ui: TerminalUI, report: FriendlyError, log: Path | None) -> None:
     options = [
         MenuItem("copy", "Copiar el error para pasárselo a una IA", key="1"),
         MenuItem("show", "Ver el error original", key="2"),
-        MenuItem("back", "Volver al menú", key="0"),
+        menu_section("---"),
+        MenuItem("back", "Volver", key="0"),
     ]
     while True:
         choice, _ = ui.select(
-            "¿Qué quieres hacer?",
+            "",
             options,
             header_boxes=[error_box(ui, report, log, note)],
             cancel_value="back",

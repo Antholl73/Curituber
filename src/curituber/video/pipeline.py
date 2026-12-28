@@ -9,19 +9,16 @@ con `cancel_event` o Ctrl+C: el subproceso se corta y no quedan archivos a media
 
 from __future__ import annotations
 
-from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass
-import os
 from pathlib import Path
-import queue
-import subprocess
 import sys
 import threading
 import time
 
 from curituber.assets.mannequin import ensure_default_mannequin
 from curituber.avatar.pipeline import build_or_load_avatar
+from curituber.core.tasks import TaskCancelled, WorkerFailed, run_worker_process
 from curituber.video.contracts import (
     CharacterTrack,
     ProgressEvent,
@@ -47,33 +44,14 @@ __all__ = [
     "swap_video",
 ]
 
-_PROGRESS_PREFIX = "@@progress "
 
-
-class VideoWorkerError(RuntimeError):
+class VideoWorkerError(WorkerFailed):
     """Falló una fase neural ejecutada en subproceso."""
-
-    def __init__(self, message: str, details: str = "") -> None:
-        super().__init__(message)
-        self.details = details
 
 
 def _check_cancel(cancel_event: threading.Event | None) -> None:
     if cancel_event is not None and cancel_event.is_set():
         raise VideoCancelled("Generación de video cancelada.")
-
-
-def _stop_process(proc: subprocess.Popen[str]) -> None:
-    if proc.poll() is not None:
-        return
-    try:
-        proc.terminate()
-        proc.wait(timeout=5)
-    except subprocess.TimeoutExpired:
-        proc.kill()
-        proc.wait(timeout=5)
-    except OSError:
-        pass
 
 
 def _run_worker(
@@ -83,73 +61,17 @@ def _run_worker(
     cancel_event: threading.Event | None = None,
 ) -> None:
     """Ejecuta una fase en subproceso leyendo su avance en vivo (`@@progress hechos total`)."""
-    kwargs: dict[str, object] = {}
-    if sys.platform == "win32":
-        kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-    # Sin búfer: stdout y stderr llegan en orden, así la última línea es el error real.
-    env = {**os.environ, "PYTHONUNBUFFERED": "1", "PYTHONIOENCODING": "utf-8"}
-    proc = subprocess.Popen(
-        [*cmd, "--progress"],
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-        stdin=subprocess.DEVNULL,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        bufsize=1,
-        env=env,
-        **kwargs,  # type: ignore[arg-type]
-    )
-    lines: queue.Queue[str | None] = queue.Queue()
-
-    def _pump() -> None:
-        assert proc.stdout is not None
-        for raw in proc.stdout:
-            lines.put(raw)
-        lines.put(None)
-
-    reader = threading.Thread(target=_pump, name="curi-worker-output", daemon=True)
-    reader.start()
-    output: deque[str] = deque(maxlen=400)
     try:
-        while True:
-            _check_cancel(cancel_event)
-            try:
-                line = lines.get(timeout=0.2)
-            except queue.Empty:
-                continue
-            if line is None:
-                break
-            if line.startswith(_PROGRESS_PREFIX):
-                parts = line[len(_PROGRESS_PREFIX) :].split()
-                if on_progress is not None and len(parts) == 2:
-                    try:
-                        done, total = int(parts[0]), int(parts[1])
-                    except ValueError:
-                        continue
-                    on_progress(done, total)
-                continue
-            output.append(line.rstrip("\n"))
-        rc = proc.wait()
-    except KeyboardInterrupt as exc:
-        _stop_process(proc)
-        raise VideoCancelled("Generación de video cancelada (Ctrl+C).") from exc
-    except BaseException:
-        _stop_process(proc)
-        raise
-    finally:
-        reader.join(timeout=2)
-        if proc.stdout is not None:
-            proc.stdout.close()
-
-    if rc != 0:
-        text = "\n".join(output).strip()
-        out_lines = text.splitlines()
-        if rc in (-9, 137):
-            reason = "el sistema cerró el proceso por falta de memoria (SIGKILL)"
-        else:
-            reason = out_lines[-1] if out_lines else f"código de salida {rc}"
-        raise VideoWorkerError(f"Error en worker de video: {reason}", text)
+        run_worker_process(
+            [*cmd, "--progress"],
+            on_progress=on_progress,
+            cancel_event=cancel_event,
+            cancel_message="Generación de video cancelada.",
+        )
+    except TaskCancelled as exc:
+        raise VideoCancelled(str(exc)) from exc.__cause__
+    except WorkerFailed as exc:
+        raise VideoWorkerError(f"Error en worker de video: {exc}", exc.details, exc.returncode) from exc
 
 
 def _resolve_avatar_glb(

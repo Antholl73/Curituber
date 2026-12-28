@@ -11,8 +11,8 @@ import numpy as np
 import pytest
 
 from curituber.app.gpu_setup import GpuStatus
+from curituber.app.progress_ui import StageProgressPrinter, format_duration
 from curituber.app.video_picker_model import AvatarOption, VideoPickerModel
-from curituber.app.video_progress import StageProgressPrinter, format_duration
 from curituber.video.contracts import (
     PointPrompt,
     ProgressEvent,

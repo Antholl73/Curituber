@@ -40,7 +40,7 @@ class _Rule:
 
 _DOWNLOAD_HINTS = (
     "Comprueba tu conexión a internet y vuelve a intentarlo.",
-    "En [8] Diagnóstico y modelos puedes descargar los modelos de nuevo.",
+    "En [7] Gráfica y modelos IA puedes descargar los modelos de nuevo.",
 )
 # Del caso más concreto al más general: gana la primera regla que encaja.
 _RULES = (
@@ -50,7 +50,7 @@ _RULES = (
         (
             "Cierra otros programas pesados (navegador, juegos, OBS) y repite.",
             "Prueba con una imagen más pequeña (menos de 2000 px de lado).",
-            "Si usas la GPU, desactívala en [6] Cámara y vista (opción GPU) y usa la CPU.",
+            "Si usas la gráfica, desactívala en [7] Gráfica y modelos IA y usa la CPU.",
         ),
     ),
     _Rule(
@@ -64,7 +64,7 @@ _RULES = (
         (
             "Usa una imagen con fondo liso o un PNG con fondo transparente.",
             "Que el personaje se vea entero, grande y centrado.",
-            "Al importar, responde «s» a «¿Forzar recorte de fondo con IS-Net?».",
+            "En [4] Importar personaje pon «Recorte de fondo: forzar IS-Net» y repite.",
         ),
     ),
     _Rule(
@@ -99,14 +99,14 @@ _RULES = (
         ("cuda", "cudnn", "cublas", "executionprovider", "libnvinfer", "directml"),
         "La tarjeta gráfica (GPU) no se pudo usar para la IA.",
         (
-            "Desactiva la GPU en [6] Cámara y vista: con la CPU funciona igual, solo más lento.",
+            "Desactiva la gráfica en [7] Gráfica y modelos IA: con la CPU funciona igual, solo más lento.",
             "Para usar la GPU instala el extra de CUDA (ver «Usar la GPU» en el README).",
         ),
     ),
     _Rule(
         (".onnx", ".task", "modelo desconocido"),
         "Falta un modelo de IA o no se pudo abrir.",
-        ("Descárgalos en [8] Diagnóstico y modelos → descargar modelos.",),
+        ("Descárgalos en [7] Gráfica y modelos IA → Descargar los que faltan.",),
     ),
     _Rule(
         ("se perdió la cámara",),
@@ -121,13 +121,13 @@ _RULES = (
         "No se pudo abrir la cámara: puede estar desconectada o en uso por otra aplicación.",
         (
             "Cierra otras apps que usen la cámara (OBS, navegador, Discord, Zoom).",
-            "Elige otra cámara en [6] Cámara y vista → Cámara, o pruébala en [8] Diagnóstico.",
+            "Elige otra cámara en [5] Cámara y vista → Cámara, o pruébala ahí mismo con «Probar cámara y seguimiento».",
         ),
     ),
     _Rule(
         ("v4l2loopback", "pyvirtualcam", "cámara virtual", "virtual camera", "unity capture"),
         "La cámara virtual no está disponible en este equipo.",
-        ("Sigue los pasos de [7] OBS y Cámara Virtual para activarla.",),
+        ("Sigue los pasos de [6] OBS y cámara virtual para activarla.",),
     ),
     _Rule(
         ("glfw", "opengl", "moderngl", "no se pudo crear la ventana", "failed to open display"),
