@@ -66,14 +66,14 @@ uv sync
 
 El modo en vivo va en CPU. La gráfica acelera la importación y, sobre todo, el modo video (unas 5 veces más rápido en una RTX 3050). Necesita driver **R580+** (CUDA 13 + cuDNN 9).
 
-Lo más fácil es activarla desde el menú, en **`[7] Gráfica y modelos IA`**: dice si se está usando y la activa con un clic. A mano:
+Lo más fácil es activarla desde el menú, en **`[7] Gráfica y modelos IA`**: dice en qué estado está y el botón hace justo lo que falta (activarla, repararla o instalar CUDA). No hace falta reiniciar. A mano:
 
 ```bash
 uv sync --no-group cpu --extra cuda   # Descarga CUDA 13 + cuDNN 9 en .venv (./scripts/install.sh --cuda)
 uv sync --no-group cpu --extra gpu    # Usa el CUDA 13 + cuDNN 9 que ya tienes instalado
 ```
 
-> **Ojo:** un `uv sync` o `uv run` sin esas opciones vuelve a poner el ONNX Runtime de CPU y la gráfica deja de usarse. Abre Curituber con `.venv/bin/curituber`, `./scripts/menu.sh` o `uv run --no-sync`. Si ya pasó, `[7]` lo detecta y lo repara.
+> **Ojo:** cada `uv run` (o `uv sync` sin esas opciones) vuelve a poner el ONNX Runtime de CPU, que tapa al de la gráfica. El menú lo repara solo al arrancar, en unos segundos y sin descargas, pero es mejor abrir Curituber con `./scripts/menu.sh`, `.venv/bin/curituber` o `uv run --no-sync`.
 
 </details>
 

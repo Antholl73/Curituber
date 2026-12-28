@@ -41,6 +41,39 @@ def _model_rows(models_dir):
     return rows
 
 
+def _ort_label(status) -> str:
+    """Qué ONNX Runtime hay instalado (el de CPU, el de la gráfica o los dos chocando)."""
+    if status.has_conflict:
+        kind = "CPU y GPU a la vez"
+    elif status.ort_gpu_installed:
+        kind = "GPU"
+        if status.cuda_pip_installed:
+            kind += " + CUDA de PyPI"
+    elif status.ort_cpu_installed:
+        kind = "solo CPU"
+    else:
+        kind = "no instalado"
+    return f"{status.ort_version} · {kind}" if status.ort_version else kind
+
+
+def _gpu_notes(status) -> list[str]:
+    """Una o dos frases que explican el estado y qué hará el botón."""
+    if status.using_gpu:
+        return ["Importar y video ya la usan; en video, máscaras y borrado van con pasos más finos."]
+    notes: list[str] = []
+    action = status.action
+    if action is not None and action.kind == "repair":
+        notes.append(
+            "Un «uv run» (o «uv sync» sin opciones) volvió a instalar el ONNX Runtime de CPU. "
+            "«Reparar» lo quita; para que no pase, abre Curituber con ./scripts/menu.sh."
+        )
+    elif action is not None:
+        notes.append("Activarla hace la importación y, sobre todo, el video varias veces más rápidos.")
+    if status.probe_error:
+        notes.append(f"Detalle: {status.probe_error}")
+    return notes
+
+
 class GpuScreens(MenuBase):
     """Aceleración por gráfica, reparación de ONNX Runtime GPU y modelos de IA."""
 
@@ -56,29 +89,22 @@ class GpuScreens(MenuBase):
         gpu_txt = status.gpu_name or "no se detectó NVIDIA"
         if status.vram_mb:
             gpu_txt += f" · {status.vram_mb} MB"
-        providers = ", ".join(p.replace("ExecutionProvider", "") for p in status.available_providers)
-        tag = ui.ok("✓") if status.using_gpu else ui.warn("!")
-        inner = ui.box_width() - 4
+        if status.using_gpu and not self.settings.prefer_gpu:
+            state = ui.warn("! lista, pero desactivada en «Usar la gráfica» (se usa la CPU)")
+        elif status.using_gpu:
+            state = ui.ok(f"✓ {status.problem}")
+        elif status.action is not None:
+            state = ui.warn(f"! {status.problem} · se usa la CPU")
+        else:
+            state = f"{status.problem} · se usa la CPU"
         lines = [
             info_line(ui, "Gráfica", gpu_txt),
-            info_line(ui, "ONNX Runtime", f"{status.ort_version or '?'} · {providers or '?'}"),
+            info_line(ui, "Estado", state),
+            info_line(ui, "ONNX Runtime", _ort_label(status)),
         ]
-        notes = [status.summary()]
-        if status.has_conflict:
-            notes.append("«onnxruntime» (CPU) tapa a «onnxruntime-gpu»: pasa con «uv sync» sin opciones.")
-        if status.using_gpu:
-            notes.append("Con la gráfica, máscaras y borrado de video usan pasos más finos.")
-        elif status.can_enable:
-            notes.append("Activarla acelera mucho la importación y el video (SAM 2.1, LaMa).")
-        if status.probe_error:
-            notes.append(f"Detalle: {status.probe_error}")
-        for i, note in enumerate(notes):
-            wrapped = wrap_lines(note, inner - 2)
-            if i == 0:  # El resumen lleva la marca ✓ / !; el resto va en gris
-                lines.append(f"{tag} {wrapped[0]}")
-                lines.extend(f"  {w}" for w in wrapped[1:])
-            else:
-                lines.extend(ui.dim(f"  {w}") for w in wrapped)
+        inner = ui.box_width() - 4
+        for note in _gpu_notes(status):
+            lines.extend(ui.dim(w) for w in wrap_lines(note, inner))
         installed = [r for r in rows if r[2]]
         missing = [r[0] for r in rows if not r[2]]
         total_mb = sum(r[3] for r in installed)
@@ -100,37 +126,36 @@ class GpuScreens(MenuBase):
         ui.pause("Pulsa una tecla para volver...")
 
     def _enable_gpu(self, status) -> None:
+        """Hace lo que diga `status.action` (reparar, activar o bajar CUDA) tras contarlo."""
         from curituber.app.gpu_setup import (
             enable_gpu_command,
             onnxruntime_loaded_here,
             run_enable_gpu,
         )
 
-        extra = status.recommended_extra
-        cmd = enable_gpu_command(extra)
+        action = status.action
+        if action is None:
+            return
+        cmd = enable_gpu_command(action.extra)
         if cmd is None:
             self._set_status(
                 "err",
                 "No se encontró «uv» o la carpeta del proyecto. Ejecuta en la carpeta de Curituber: "
-                f"uv sync --no-group cpu --extra {extra}",
+                f"uv sync --no-group cpu --extra {action.extra}",
             )
             return
         shown = "uv " + " ".join(cmd[1:])
-        size_note = (
-            "Usa el CUDA 13 y cuDNN 9 que ya tienes instalados."
-            if extra == "gpu"
-            else "Descargará CUDA y cuDNN desde PyPI (~1.5 GB la primera vez)."
-        )
-        self._ui.clear()
-        self._ui.emit_lines(
-            self._ui.render_box(
-                "Activar gráfica NVIDIA",
+        ui = self._ui
+        ui.clear()
+        ui.emit_lines(
+            ui.render_box(
+                action.label,
                 [
-                    "Se dejará instalado solo ONNX Runtime GPU (quitando el de CPU que lo tapa).",
-                    size_note,
+                    *action.steps,
+                    "No hace falta reiniciar: lo próximo que importes o generes ya la usará.",
                     "---",
-                    info_line(self._ui, "Comando", shown),
-                    self._ui.dim("Si algo va mal, vuelve atrás con: uv sync"),
+                    *(ui.dim(w) for w in wrap_lines(f"Comando: {shown}", ui.box_width() - 4)),
+                    ui.dim("Para volver a solo CPU: uv sync"),
                 ],
             )
         )
@@ -140,25 +165,21 @@ class GpuScreens(MenuBase):
                 f"En Windows hay que cerrar Curituber antes. Ciérralo y ejecuta: {shown}",
             )
             return
-        if not self._ui.confirm("¿Instalar ONNX Runtime GPU ahora?", default=True):
+        if not ui.confirm(f"¿{action.label} ahora?", default=True):
             self._set_status("warn", "No se cambió nada.")
             return
-        with self._ui.busy():
-            ok, msg = run_enable_gpu(extra, on_line=lambda line: self._ui.emit_lines([f"    {line}"]))
+        with ui.busy():
+            ok, msg = run_enable_gpu(action.extra, on_line=lambda line: ui.emit_lines([f"    {line}"]))
         if not ok:
-            self._set_status("err", f"No se pudo activar la gráfica: {msg.splitlines()[-1] if msg else ''}")
+            self._set_status("err", f"No se pudo: {msg.splitlines()[-1] if msg else 'uv falló'}")
             return
         new_status = self._probe_gpu(refresh=True)
-        self.settings.prefer_gpu = True
         if new_status.using_gpu:
-            restart = (
-                " Reinicia Curituber para usarla también al importar personajes."
-                if onnxruntime_loaded_here()
-                else ""
-            )
-            self._set_status("ok", f"Gráfica activada: {new_status.gpu_name or 'NVIDIA'}.{restart}")
-        else:
-            self._set_status("warn", f"Instalado, pero aún no se usa: {new_status.summary()}")
+            self.settings.prefer_gpu = True
+            self._set_status("ok", f"Gráfica lista: {new_status.gpu_name or 'NVIDIA'} ({new_status.problem}).")
+            return
+        detail = f" · {new_status.probe_error}" if new_status.probe_error else ""
+        self._set_status("warn", f"Instalado, pero sigue sin usarse: {new_status.problem}{detail}.")
 
     def _download_models(self, keys: list[str] | None, what: str) -> None:
         self._ui.emit_lines([f"  Comprobando y descargando {what}..."])
@@ -175,6 +196,9 @@ class GpuScreens(MenuBase):
             n_missing = sum(1 for r in rows if not r[2])
             video_names = {"sam21_tiny"} | {k for k in VIDEO_MODEL_KEYS if k not in SAM21_MODEL_KEYS}
             video_ok = all(r[2] for r in rows if r[0] in video_names)
+            use_hint = ""
+            if self.settings.prefer_gpu and not status.using_gpu:
+                use_hint = "aún no está lista" if status.action is not None else "no disponible"
             options: list[MenuItem] = [
                 menu_section("GRÁFICA"),
                 setting_item(
@@ -182,12 +206,12 @@ class GpuScreens(MenuBase):
                     "Usar la gráfica",
                     "sí" if self.settings.prefer_gpu else "no (solo CPU)",
                     key="1",
+                    hint=use_hint,
                 ),
             ]
-            if status.can_enable:
-                options.append(
-                    MenuItem("enable", "Activar gráfica NVIDIA", key="2", hint="instala ONNX Runtime GPU")
-                )
+            action = status.action
+            if action is not None:
+                options.append(MenuItem("enable", action.label, key="2", hint=action.hint))
             options += [
                 MenuItem("refresh", "Volver a comprobar", key="3"),
                 menu_section("MODELOS IA"),
@@ -225,7 +249,7 @@ class GpuScreens(MenuBase):
                 from curituber.app.gpu_setup import gpu_status
 
                 status = gpu_status()
-                cur = "toggle"
+                cur = "toggle" if status.action is None else "enable"
             elif choice == "refresh":
                 status = self._probe_gpu(refresh=True)
             elif choice == "download":

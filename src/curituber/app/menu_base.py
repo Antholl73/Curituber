@@ -168,6 +168,7 @@ class MenuBase:
 
     def _screen_box(self, title: str, lines: list[str], width: int | None = None) -> list[str]:
         """Recuadro de cabecera de una pantalla: su contexto y, debajo, el último aviso."""
+        self._pull_gpu_notice()
         return self._ui.render_box(title, [*lines, *self._status_lines()], width=width)
 
     def _screen(
@@ -214,9 +215,14 @@ class MenuBase:
         `work(on_progress, cancel_event)` hace el trabajo; si el usuario cancela (Esc dos veces o
         Ctrl+C) se deja `cancelled_text` como aviso y se devuelve None.
         """
+        from curituber.app import gpu_setup
         from curituber.app.progress_ui import EscCancelWatcher, StageProgressPrinter
         from curituber.core.tasks import TaskCancelled
 
+        if gpu_setup.probing():  # No lanzar ONNX Runtime mientras se está reparando
+            self._ui.emit_lines(["  Esperando a que termine de comprobarse la gráfica..."])
+            with self._ui.busy():
+                gpu_setup.wait_ready()
         self._ui.emit_lines(
             ["", *self._ui.render_box(title, [*info, "---", self._ui.dim(CANCEL_HINT)])]
         )
@@ -291,14 +297,27 @@ class MenuBase:
 
         if not self.settings.prefer_gpu:
             return "desactivada (solo CPU)"
+        phase = gpu_setup.background_phase()
+        if phase:
+            return f"{phase}…"
         status = gpu_setup._cached_status
         if status is None:
-            return "comprobando…" if gpu_setup.probing() else "sin comprobar"
+            return "sin comprobar"
         if status.using_gpu:
             return f"sí · {status.gpu_name or status.accelerator}"
-        if status.can_enable:
-            return "sin usar (se puede activar)"
-        return "no disponible (CPU)"
+        action = status.action
+        if action is not None:  # «tapada… · Reparar», «sin activar · Activar»…
+            return f"{status.problem} · {action.label.split()[0].lower()} en «Gráfica»"
+        return f"no ({status.problem})"
+
+    def _pull_gpu_notice(self) -> None:
+        """Muestra una vez el resultado de la reparación automática de la gráfica."""
+        from curituber.app import gpu_setup
+
+        msg = gpu_setup.auto_repair_message
+        if msg:
+            gpu_setup.auto_repair_message = ""
+            self._set_status("ok" if msg.startswith("Gráfica reparada") else "warn", msg)
 
     def _status_box(self, width: int | None = None) -> list[str]:
         """Recuadro del menú principal: avatar activo, ajustes en vivo, sistema y aviso."""
