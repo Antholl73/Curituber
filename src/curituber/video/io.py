@@ -3,12 +3,17 @@
 from __future__ import annotations
 
 from collections.abc import Iterator
+import contextlib
 import os
 from pathlib import Path
+import queue
 import shutil
 import subprocess
 import sys
-from typing import Self
+import tempfile
+import threading
+from types import TracebackType
+from typing import IO, Self
 
 import cv2
 import numpy as np
@@ -201,6 +206,68 @@ class VideoFrameReader:
         self.close()
 
 
+class FramePrefetcher:
+    """Decodifica `[start, end)` en un hilo aparte con una cola acotada (`depth` frames).
+
+    OpenCV suelta el GIL al decodificar y convertir color, así que la lectura del siguiente
+    frame ocurre en paralelo con el render del actual. Cada frame entregado es una copia propia
+    (no se reutiliza el buffer), y el orden y contenido son idénticos a `VideoFrameReader`.
+    """
+
+    _END = object()
+
+    def __init__(self, video_path: Path, start_frame: int, end_frame: int, *, depth: int = 4) -> None:
+        self._path = Path(video_path)
+        self._start = int(start_frame)
+        self._end = int(end_frame)
+        self._queue: queue.Queue[object] = queue.Queue(maxsize=max(1, int(depth)))
+        self._stop = threading.Event()
+        self._thread = threading.Thread(target=self._run, name="curi-frame-prefetch", daemon=True)
+        self._thread.start()
+
+    def _put(self, item: object) -> bool:
+        while not self._stop.is_set():
+            try:
+                self._queue.put(item, timeout=0.1)
+                return True
+            except queue.Full:
+                continue
+        return False
+
+    def _run(self) -> None:
+        try:
+            with VideoFrameReader(self._path) as reader:
+                for idx, rgb in reader.iter_rgb(self._start, self._end):
+                    if not self._put((idx, rgb.copy())):
+                        return
+        except BaseException as exc:  # Se reenvía al hilo principal
+            self._put(exc)
+            return
+        self._put(self._END)
+
+    def __iter__(self) -> Iterator[tuple[int, np.ndarray]]:
+        while True:
+            item = self._queue.get()
+            if item is self._END:
+                return
+            if isinstance(item, BaseException):
+                raise item
+            yield item  # type: ignore[misc]
+
+    def close(self) -> None:
+        self._stop.set()
+        with contextlib.suppress(queue.Empty):
+            while True:
+                self._queue.get_nowait()
+        self._thread.join(timeout=5.0)
+
+    def __enter__(self) -> Self:
+        return self
+
+    def __exit__(self, *_: object) -> None:
+        self.close()
+
+
 def extract_audio_mouth_envelope(
     video_path: Path,
     fps: float,
@@ -287,6 +354,7 @@ class FfmpegVideoWriter:
         self.audio_source = Path(audio_source) if audio_source is not None else None
         self.crf = int(crf)
         self._proc: subprocess.Popen[bytes] | None = None
+        self._stderr_file: IO[bytes] | None = None
         self.frames_written: int = 0
 
     def open(self) -> Self:
@@ -338,14 +406,31 @@ class FfmpegVideoWriter:
             cmd.extend(["-c:a", "aac", "-b:a", "192k", "-shortest"])
 
         cmd.append(str(self.output_path))
+        # stderr a un archivo temporal: un pipe sin leer podría bloquear ffmpeg si escribe mucho.
+        self._stderr_file = tempfile.TemporaryFile()
         self._proc = subprocess.Popen(
             cmd,
             stdin=subprocess.PIPE,
-            stderr=subprocess.PIPE,
+            stderr=self._stderr_file,
             creationflags=_win_creationflags(),
         )
         self.frames_written = 0
         return self
+
+    def _stderr_text(self) -> str:
+        if self._stderr_file is None:
+            return ""
+        try:
+            self._stderr_file.seek(0)
+            return self._stderr_file.read().decode("utf-8", errors="replace").strip()
+        except (OSError, ValueError):
+            return ""
+
+    def _close_stderr(self) -> None:
+        if self._stderr_file is not None:
+            with contextlib.suppress(OSError):
+                self._stderr_file.close()
+            self._stderr_file = None
 
     def write_rgb(self, rgb: np.ndarray) -> None:
         if self._proc is None or self._proc.stdin is None:
@@ -355,7 +440,16 @@ class FfmpegVideoWriter:
                 f"Frame inválido {rgb.shape} {rgb.dtype}; se esperaba "
                 f"({self.height}, {self.width}, 3) uint8."
             )
-        self._proc.stdin.write(np.ascontiguousarray(rgb).tobytes())
+        # Se pasa el buffer tal cual (sin `.tobytes()`): una copia menos por frame.
+        try:
+            self._proc.stdin.write(np.ascontiguousarray(rgb).data)
+        except BrokenPipeError as exc:
+            proc = self._proc
+            self._proc = None
+            proc.wait()
+            err = self._stderr_text()
+            self._close_stderr()
+            raise RuntimeError(f"ffmpeg se cerró al exportar {self.output_path.name}: {err}") from exc
         self.frames_written += 1
 
     def close(self) -> None:
@@ -364,17 +458,40 @@ class FfmpegVideoWriter:
         proc = self._proc
         self._proc = None
         if proc.stdin is not None:
-            proc.stdin.close()
-        stderr_bytes = proc.stderr.read() if proc.stderr is not None else b""
-        if proc.stderr is not None:
-            proc.stderr.close()
+            with contextlib.suppress(BrokenPipeError):
+                proc.stdin.close()
         rc = proc.wait()
+        err = self._stderr_text()
+        self._close_stderr()
         if rc != 0:
-            err = stderr_bytes.decode("utf-8", errors="replace").strip()
             raise RuntimeError(f"ffmpeg falló al exportar {self.output_path.name}: {err}")
+
+    def abort(self) -> None:
+        """Corta la codificación y borra el MP4 a medias (error o cancelación)."""
+        proc = self._proc
+        self._proc = None
+        if proc is not None:
+            if proc.stdin is not None:
+                with contextlib.suppress(OSError):
+                    proc.stdin.close()
+            with contextlib.suppress(OSError):
+                proc.kill()
+            with contextlib.suppress(Exception):
+                proc.wait(timeout=10)
+        self._close_stderr()
+        with contextlib.suppress(OSError):
+            self.output_path.unlink(missing_ok=True)
 
     def __enter__(self) -> Self:
         return self.open()
 
-    def __exit__(self, *_: object) -> None:
-        self.close()
+    def __exit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc: BaseException | None,
+        tb: TracebackType | None,
+    ) -> None:
+        if exc_type is not None:
+            self.abort()
+        else:
+            self.close()

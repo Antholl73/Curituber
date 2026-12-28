@@ -6,6 +6,7 @@ from collections import OrderedDict
 from dataclasses import dataclass
 from pathlib import Path
 import time
+from typing import Any
 
 import cv2
 import glfw
@@ -81,6 +82,114 @@ def _fit_rect(
     return rx, ry, min(win_w - rx, rw), min(avail_h - (ry - top_pad), rh)
 
 
+class _TextSprites:
+    """Texto con fuente TrueType (tildes, ñ, ¿¡) vía Pillow, cacheado como sprites RGBA.
+
+    La fuente Hershey de OpenCV no tiene tildes. Cada texto distinto se rasteriza una vez y se
+    reutiliza en los siguientes frames, así que dibujar el HUD sigue costando ~1 ms.
+    """
+
+    _FONT_CANDIDATES = (
+        "DejaVuSans.ttf",
+        "NotoSans-Regular.ttf",
+        "LiberationSans-Regular.ttf",
+        "segoeui.ttf",
+        "arial.ttf",
+        "Arial.ttf",
+        "Helvetica.ttc",
+    )
+
+    def __init__(self) -> None:
+        self._fonts: dict[int, Any] = {}
+        self._sprites: OrderedDict[tuple[str, int, tuple[int, int, int], bool], np.ndarray] = OrderedDict()
+        self._baselines: dict[tuple[str, int, tuple[int, int, int], bool], int] = {}
+        self._ok = True
+        try:
+            from PIL import Image, ImageDraw, ImageFont
+
+            self._Image, self._ImageDraw, self._ImageFont = Image, ImageDraw, ImageFont
+        except Exception:
+            self._ok = False
+
+    @staticmethod
+    def px_size(scale: float) -> int:
+        return max(9, int(round(scale * 30.0)))
+
+    def _font(self, size: int) -> Any:
+        font = self._fonts.get(size)
+        if font is not None:
+            return font
+        for name in self._FONT_CANDIDATES:
+            try:
+                font = self._ImageFont.truetype(name, size)
+                break
+            except OSError:
+                continue
+        if font is None:
+            font = self._ImageFont.load_default(size=size)
+        self._fonts[size] = font
+        return font
+
+    def sprite(self, text: str, scale: float, color: tuple[int, int, int], outline: bool) -> np.ndarray | None:
+        if not self._ok or not text:
+            return None
+        size = self.px_size(scale)
+        key = (text, size, tuple(int(c) for c in color), outline)
+        cached = self._sprites.get(key)
+        if cached is not None:
+            self._sprites.move_to_end(key)
+            return cached
+        try:
+            font = self._font(size)
+            stroke = 2 if outline else 0
+            x0, y0, x1, y1 = font.getbbox(text, stroke_width=stroke)
+            ascent = font.getmetrics()[0]
+            w = max(1, x1 - min(0, x0) + 2)
+            h = max(1, max(y1, ascent + stroke) + 2)
+            img = self._Image.new("RGBA", (w, h), (0, 0, 0, 0))
+            draw = self._ImageDraw.Draw(img)
+            draw.text(
+                (1 - min(0, x0), 1),
+                text,
+                font=font,
+                fill=(*key[2], 255),
+                stroke_width=stroke,
+                stroke_fill=(0, 0, 0, 255),
+            )
+            sprite = np.asarray(img, dtype=np.uint8)
+            self._sprites[key] = sprite
+            # Línea base para alinear como `cv2.putText` (origen abajo a la izquierda).
+            self._baselines[key] = ascent + 1
+        except Exception:
+            self._ok = False
+            return None
+        if len(self._sprites) > 600:
+            old, _ = self._sprites.popitem(last=False)
+            self._baselines.pop(old, None)
+        return sprite
+
+    def baseline(self, text: str, scale: float, color: tuple[int, int, int], outline: bool) -> int:
+        return self._baselines.get((text, self.px_size(scale), tuple(int(c) for c in color), outline), 0)
+
+    def width(self, text: str, scale: float) -> int:
+        if not self._ok:
+            (tw, _), _ = cv2.getTextSize(text, cv2.FONT_HERSHEY_SIMPLEX, scale, 1)
+            return int(tw)
+        try:
+            x0, _, x1, _ = self._font(self.px_size(scale)).getbbox(text)
+            return int(x1 - min(0, x0))
+        except Exception:
+            (tw, _), _ = cv2.getTextSize(text, cv2.FONT_HERSHEY_SIMPLEX, scale, 1)
+            return int(tw)
+
+
+_TEXT = _TextSprites()
+
+
+def _text_width(text: str, scale: float) -> int:
+    return _TEXT.width(text, scale)
+
+
 def _draw_text(
     canvas: np.ndarray,
     text: str,
@@ -90,9 +199,25 @@ def _draw_text(
     *,
     outline: bool = True,
 ) -> None:
-    if outline:
-        cv2.putText(canvas, text, org, cv2.FONT_HERSHEY_SIMPLEX, scale, (0, 0, 0), 2, cv2.LINE_AA)
-    cv2.putText(canvas, text, org, cv2.FONT_HERSHEY_SIMPLEX, scale, color, 1, cv2.LINE_AA)
+    """Escribe `text` con la línea base en `org` (como `cv2.putText`), con tildes si se puede."""
+    sprite = _TEXT.sprite(text, scale, color, outline)
+    if sprite is None:
+        if outline:
+            cv2.putText(canvas, text, org, cv2.FONT_HERSHEY_SIMPLEX, scale, (0, 0, 0), 2, cv2.LINE_AA)
+        cv2.putText(canvas, text, org, cv2.FONT_HERSHEY_SIMPLEX, scale, color, 1, cv2.LINE_AA)
+        return
+    base = _TEXT.baseline(text, scale, color, outline)
+    x, y = int(org[0]), int(org[1]) - base
+    sh, sw = sprite.shape[:2]
+    ch, cw = canvas.shape[:2]
+    x0, y0 = max(0, x), max(0, y)
+    x1, y1 = min(cw, x + sw), min(ch, y + sh)
+    if x1 <= x0 or y1 <= y0:
+        return
+    spr = sprite[y0 - y : y1 - y, x0 - x : x1 - x]
+    alpha = spr[:, :, 3:4].astype(np.float32) * (1.0 / 255.0)
+    roi = canvas[y0:y1, x0:x1]
+    roi[:] = (spr[:, :, :3].astype(np.float32) * alpha + roi.astype(np.float32) * (1.0 - alpha)).astype(np.uint8)
 
 
 def _compose_picker_canvas(
@@ -174,23 +299,23 @@ def _compose_picker_canvas(
         mode_lbl = "cuerpo" if act_tgt.mode == "body" else "cabeza"
         if act_tgt.prompts and act_tgt.init_frame != model.frame_index:
             act_str = (
-                f"#{model.active_target_idx + 1} marcado en f{act_tgt.init_frame + 1} | "
-                f"Pulsa '+ Pj (N)' para anadir otro aqui, o clic izq para moverlo a f{model.frame_index + 1}"
+                f"#{model.active_target_idx + 1} marcado en el frame {act_tgt.init_frame + 1} · "
+                f"«+ Pj (N)» añade otro aquí; un clic izquierdo lo mueve al frame {model.frame_index + 1}"
             )
             act_col = (255, 215, 95)
         else:
             act_str = (
                 f"Personaje #{model.active_target_idx + 1}/{len(model.shot_targets)} "
-                f"[{mode_lbl} | {av_name}] ({len(act_tgt.prompts)} clics)"
+                f"[{mode_lbl} · {av_name}] ({len(act_tgt.prompts)} clics)"
             )
             act_col = _PALETTE_RGB[model.active_target_idx % len(_PALETTE_RGB)]
     else:
-        act_str = "Sin seleccion aqui - Clic izq para marcar (o avanza con Play / timeline / Plano >)"
+        act_str = "Sin selección aquí · clic izquierdo para marcar (o avanza con Play, la barra o «Plano >»)"
         act_col = (210, 212, 220)
 
     header1 = (
-        f"Plano {model.shot_pos + 1}/{len(model.shots)} | "
-        f"Frame {model.frame_index + 1}/{total_f} ({t_now} / {t_end}) | "
+        f"Plano {model.shot_pos + 1}/{len(model.shots)}  ·  "
+        f"Frame {model.frame_index + 1}/{total_f} ({t_now} / {t_end})  ·  "
         f"Marcados: {total_sel} ({shots_cov}/{len(model.shots)} planos)"
     )
     _draw_text(canvas, header1, (12, 21), 0.47, (245, 248, 255), outline=False)
@@ -240,13 +365,14 @@ def _compose_picker_canvas(
 
     cv2.rectangle(canvas, (tl_x0, track_y0), (tl_x0 + tl_w, track_y1), (95, 105, 125), 1)
 
-    # Marcadores de personajes ya colocados sobre la barra de tiempo.
-    for tgt in model.all_targets():
-        if not tgt.prompts:
-            continue
-        mx = tl_x0 + int(round((tgt.init_frame / denom) * tl_w))
-        t_col = _PALETTE_RGB[tgt.target_id % len(_PALETTE_RGB)]
-        cv2.circle(canvas, (mx, tl_y0 + tl_h // 2), 4, t_col, -1, cv2.LINE_AA)
+    # Marcadores de personajes ya colocados sobre la barra de tiempo (mismo color que su máscara).
+    for s in model.shots:
+        for pos, tgt in enumerate(model.targets_in_shot(s.index)):
+            if not tgt.prompts:
+                continue
+            mx = tl_x0 + int(round((tgt.init_frame / denom) * tl_w))
+            t_col = _PALETTE_RGB[pos % len(_PALETTE_RGB)]
+            cv2.circle(canvas, (mx, tl_y0 + tl_h // 2), 4, t_col, -1, cv2.LINE_AA)
 
     # Cabezal (playhead) actual.
     cur_x = tl_x0 + int(round((model.frame_index / denom) * tl_w))
@@ -264,7 +390,7 @@ def _compose_picker_canvas(
         ("next_shot", "Plano >", (44, 48, 60)),
         ("add_target", "+ Pj (N)", (44, 62, 74)),
         ("cycle_target", "Sig. Pj (Tab)", (44, 48, 60)),
-        ("remove_target", "Quitar", (68, 42, 46)),
+        ("remove_target", "Quitar (Supr)", (68, 42, 46)),
         ("toggle_mode", f"Modo: {mode_short} (M)", (44, 48, 60)),
         ("cycle_avatar", f"Avatar: {av_short} (A)", (44, 48, 60)),
         ("undo", "Deshacer (Z)", (44, 48, 60)),
@@ -272,8 +398,7 @@ def _compose_picker_canvas(
     ]
     bx = 12
     for action, label, bg_col in specs:
-        (tw, _), _ = cv2.getTextSize(label, cv2.FONT_HERSHEY_SIMPLEX, 0.39, 1)
-        bw = tw + 16
+        bw = _text_width(label, 0.39) + 16
         if bx + bw > win_w - 8:
             break
         b_rect = (bx, btn_y, bw, btn_h)
@@ -284,10 +409,17 @@ def _compose_picker_canvas(
         bx += bw + 6
 
     # Fila 3: Atajos compatibles con teclado español.
+    # Sin flechas Unicode: no todas las fuentes del sistema las traen.
     controls = (
-        "Clic izq: +marca  Clic der: -excluir  |  Espacio: Play/Pausa  |  "
-        "<-/-> o rueda: frames (Shift rapido)  |  Arriba/Abajo o RePag/AvPag: planos"
+        "Clic izq.: marcar · Clic der.: excluir · Espacio: play · Izq./Der. o rueda: frames "
+        "(Shift rápido) · Arriba/Abajo: planos · Z o Retroceso: deshacer · S: vaciar plano · "
+        "Esc dos veces: salir sin guardar"
     )
+    if _text_width(controls, 0.38) > win_w - 20:
+        controls = (
+            "Clic izq./der.: marcar/excluir · Espacio: play · Izq./Der.: frames · "
+            "Arriba/Abajo: planos · Z: deshacer · Esc dos veces: salir"
+        )
     _draw_text(canvas, controls, (12, win_h - 8), 0.38, (205, 210, 222), outline=False)
     return canvas, PickerUiLayout(rect, timeline_rect, tuple(buttons))
 
@@ -337,19 +469,27 @@ def pick_video_targets(
             emb_cache.popitem(last=False)
         return emb
 
+    def _mask_key(f_idx: int, tgt: PickedTarget) -> tuple[int, int, tuple[tuple[float, float, bool], ...]]:
+        return (f_idx, tgt.target_id, tuple((round(p.x, 4), round(p.y, 4), p.positive) for p in tgt.prompts))
+
+    def _needs_encode(f_idx: int, targets: list[PickedTarget]) -> bool:
+        """True si mostrar las máscaras de este frame obliga a codificarlo con SAM 2.1."""
+        if f_idx in emb_cache:
+            return False
+        return any(
+            t.prompts and t.init_frame == f_idx and _mask_key(f_idx, t) not in mask_cache for t in targets
+        )
+
     def _compute_masks(
         seg: Sam21VideoSegmenter, f_idx: int, rgb: np.ndarray, targets: list[PickedTarget]
     ) -> dict[int, tuple[np.ndarray, float]]:
         out: dict[int, tuple[np.ndarray, float]] = {}
-        need_emb = any(t.prompts and t.init_frame == f_idx for t in targets)
-        if not need_emb:
-            return out
-        emb = _get_emb(seg, f_idx, rgb)
         for tgt in targets:
             if not tgt.prompts or tgt.init_frame != f_idx:
                 continue
-            key = (f_idx, tgt.target_id, tuple((round(p.x, 4), round(p.y, 4), p.positive) for p in tgt.prompts))
+            key = _mask_key(f_idx, tgt)
             if key not in mask_cache:
+                emb = _get_emb(seg, f_idx, rgb)  # Solo se codifica si falta alguna máscara
                 mask_cache[key] = seg.predict_mask_from_points(emb, tgt.prompts)
                 if len(mask_cache) > 48:
                     mask_cache.pop(next(iter(mask_cache)))
@@ -375,6 +515,9 @@ def pick_video_targets(
             last_repeat = 0.0
             layout = PickerUiLayout((0, 0, win_init[0], win_init[1]), (0, 0, 1, 1), ())
             status_hint = ""
+            esc_armed_at = 0.0  # Esc pulsado una vez con selección hecha: falta confirmar
+            pending_encode = -1  # Frame cuya máscara se calcula en la siguiente vuelta
+            cancelled = False
 
             def _toggle_play() -> None:
                 nonlocal playing, last_play_t
@@ -407,19 +550,54 @@ def pick_video_targets(
                 elif action == "cycle_target":
                     model.cycle_target()
                 elif action == "remove_target":
-                    model.remove_active_target()
+                    _remove_target()
                 elif action == "toggle_mode":
                     model.toggle_mode()
                 elif action == "cycle_avatar":
                     model.cycle_avatar()
                 elif action == "undo":
-                    model.undo_point()
+                    _undo()
                 elif action == "confirm":
                     _try_confirm()
 
-            while not confirmed and not window.should_close():
+            def _undo() -> None:
+                nonlocal status_hint
+                done = model.undo()
+                status_hint = f"Deshecho: {done}." if done else "No hay nada que deshacer."
+
+            def _remove_target() -> None:
+                nonlocal status_hint
+                had = model.active_target is not None
+                model.remove_active_target()
+                status_hint = "Personaje quitado · Z para deshacer." if had else ""
+
+            def _request_exit() -> None:
+                """Esc o el botón ✕: con selección hecha, hay que confirmarlo con un segundo Esc."""
+                nonlocal cancelled, esc_armed_at, status_hint, playing
+                playing = False
+                t_now = time.perf_counter()
+                if not model.has_selection() or (esc_armed_at and t_now - esc_armed_at <= 3.0):
+                    cancelled = True
+                    return
+                esc_armed_at = t_now
+                status_hint = "Pulsa Esc otra vez para salir SIN guardar la selección (Enter la guarda)."
+
+            while not confirmed and not cancelled:
                 win_w, win_h = window.window_size()
                 now = time.perf_counter()
+
+                # Q ya no cierra (se pulsaba sin querer); Esc pide confirmación si hay clics.
+                if window.close_requested():
+                    window.cancel_close()
+                    _request_exit()
+                if window.key_just_pressed(glfw.KEY_ESCAPE):
+                    _request_exit()
+                if cancelled:
+                    break
+                if esc_armed_at and now - esc_armed_at > 3.0:
+                    esc_armed_at = 0.0
+                    if status_hint.startswith("Pulsa Esc otra vez"):
+                        status_hint = ""
 
                 if window.key_just_pressed(glfw.KEY_SPACE):
                     _toggle_play()
@@ -487,18 +665,17 @@ def pick_video_targets(
                     playing = False
                     model.cycle_target()
                     status_hint = ""
-                if window.key_just_pressed(glfw.KEY_DELETE) or window.key_just_pressed(glfw.KEY_BACKSPACE):
+                if window.key_just_pressed(glfw.KEY_DELETE):
                     playing = False
-                    model.remove_active_target()
-                    status_hint = ""
+                    _remove_target()
                 if window.key_just_pressed(glfw.KEY_S):
                     playing = False
+                    had_sel = bool(model.shot_targets)
                     model.clear_shot()
-                    status_hint = ""
-                if window.key_just_pressed(glfw.KEY_Z):
+                    status_hint = "Plano vaciado · Z para deshacer." if had_sel else ""
+                if window.key_just_pressed(glfw.KEY_Z) or window.key_just_pressed(glfw.KEY_BACKSPACE):
                     playing = False
-                    model.undo_point()
-                    status_hint = ""
+                    _undo()
                 if window.key_just_pressed(glfw.KEY_M):
                     model.toggle_mode()
                     status_hint = ""
@@ -548,7 +725,7 @@ def pick_video_targets(
                             u = (px - rx) / max(1, rw)
                             v = (py - ry) / max(1, rh)
                             model.add_point(u, v, positive=clicked_pos)
-                            status_hint = ""
+                            status_hint = model.last_notice
 
                 if window.key_just_pressed(glfw.KEY_ENTER) or window.key_just_pressed(glfw.KEY_KP_ENTER):
                     _try_confirm()
@@ -565,7 +742,16 @@ def pick_video_targets(
                             model.seek_frame(model.frame_index + steps)
 
                 rgb = _get_frame(reader, model.frame_index)
-                masks_by_tid = _compute_masks(seg, model.frame_index, rgb, model.shot_targets)
+                hint = status_hint
+                if pending_encode != model.frame_index and _needs_encode(model.frame_index, model.shot_targets):
+                    # Codificar un frame con SAM 2.1 tarda ~1 s en CPU: primero se muestra el
+                    # aviso y en la siguiente vuelta se calcula (la ventana no parece colgada).
+                    pending_encode = model.frame_index
+                    masks_by_tid = {}
+                    hint = "Calculando máscara con SAM 2.1…"
+                else:
+                    masks_by_tid = _compute_masks(seg, model.frame_index, rgb, model.shot_targets)
+                    pending_encode = -1
                 canvas, layout = _compose_picker_canvas(
                     rgb,
                     model,
@@ -573,7 +759,7 @@ def pick_video_targets(
                     (win_w, win_h),
                     fps=reader.fps,
                     playing=playing,
-                    status_hint=status_hint,
+                    status_hint=hint,
                 )
                 window.begin_frame()
                 quad.draw_rgb(canvas)

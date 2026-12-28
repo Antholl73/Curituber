@@ -240,8 +240,12 @@ def enrich_track_with_depth(
     stride: int = 3,
     input_size: int = 252,
     prefer_gpu: bool = True,
+    session: DepthV2Session | None = None,
 ) -> CharacterTrack:
-    """Añade profundidad relativa por articulación (`pose_depth`) usando Depth Anything V2 Small."""
+    """Añade profundidad relativa por articulación (`pose_depth`) usando Depth Anything V2 Small.
+
+    `session` reutiliza una sesión ya abierta (no se cierra al terminar).
+    """
     n = track.frame_count
     if n == 0 or not depth_model_path.is_file():
         return track
@@ -256,7 +260,9 @@ def enrich_track_with_depth(
     depth = np.zeros((n, POSE_LANDMARK_COUNT), dtype=np.float32)
     sampled = np.zeros((n, POSE_LANDMARK_COUNT), dtype=np.bool_)
 
-    session = DepthV2Session(depth_model_path, prefer_gpu=prefer_gpu)
+    own_session = session is None
+    if session is None:
+        session = DepthV2Session(depth_model_path, prefer_gpu=prefer_gpu)
     try:
         with VideoFrameReader(video_path) as reader:
             for frame_idx, rgb in reader.iter_rgb(shot.start_frame, shot.end_frame):
@@ -272,7 +278,8 @@ def enrich_track_with_depth(
                 depth[local_i] = rel
                 sampled[local_i] = ok
     finally:
-        session.close()
+        if own_session:
+            session.close()
 
     pose_depth = _interpolate_and_smooth_depth(
         depth, sampled, track.valid, max_gap=max(12, step * 4), radius=3

@@ -12,10 +12,10 @@ from curituber.app.menu_base import (
     OS_ORDER,
     POSE_CHOICES,
     VCAM_BG_CHOICES,
-    MenuBase,
     cycle,
     find_index,
 )
+from curituber.app.menu_gpu import GpuScreens
 from curituber.app.tui import MenuItem, copy_to_clipboard, menu_section, wrap_lines
 from curituber.assets.models import (
     MODEL_SPECS,
@@ -27,7 +27,7 @@ from curituber.assets.models import (
 from curituber.output.platform_setup import build_streaming_guide
 
 
-class SetupScreens(MenuBase):
+class SetupScreens(GpuScreens):
     """Opciones 4-7 del menú principal: plantillas, configuración, streaming y diagnóstico."""
 
     # --- 4. Prompts para IA -----------------------------------------------------------------
@@ -360,6 +360,7 @@ class SetupScreens(MenuBase):
             MenuItem("track", "Probar tracker de cámara", key="1"),
             MenuItem("download", "Descargar modelos faltantes (todos)", key="2"),
             MenuItem("download_video", "Descargar solo modelos de video", key="3", hint="SAM 2.1 + LaMa"),
+            MenuItem("gpu", "Gráfica (GPU)", key="4", hint=self._gpu_menu_label()),
             MenuItem("back", "Volver", key="0"),
         ]
         choice, _ = self._ui.select(
@@ -395,3 +396,5 @@ class SetupScreens(MenuBase):
             with self._ui.busy():
                 ensure_models(keys=list(VIDEO_MODEL_KEYS), models_dir=m_dir)
             self._set_status("ok", "Modelos de video verificados / descargados.")
+        elif choice == "gpu":
+            self.action_gpu()

@@ -25,17 +25,30 @@ import onnxruntime as ort
 from curituber.avatar.onnx_runner import _select_providers
 from curituber.video.contracts import Shot
 from curituber.video.io import FfmpegVideoWriter, VideoFrameReader
+from curituber.video.masks import PackedMaskSequence, load_mask_sequence
 
 _GPU_PROVIDERS = frozenset({"CUDAExecutionProvider", "DmlExecutionProvider", "CoreMLExecutionProvider"})
 _LAMA_SIZE = 512
 _FLOW_MAX_W = 320
 
 
-def dilate_inpaint_masks(masks: np.ndarray, *, height: int) -> np.ndarray:
-    """Dilata máscaras binarias `(N, H, W)` ~2.2 % de altura (`8..18 px`) para eliminar halos."""
+def dilate_inpaint_masks(
+    masks: np.ndarray | PackedMaskSequence, *, height: int
+) -> np.ndarray | PackedMaskSequence:
+    """Dilata máscaras binarias `(N, H, W)` ~2.2 % de altura (`8..18 px`) para eliminar halos.
+
+    Con una `PackedMaskSequence` dilata frame a frame y devuelve otra secuencia empaquetada
+    (la dilatación de una máscara `0/255` sigue siendo `0/255`, así que no se pierde nada).
+    """
     radius = max(8, min(18, int(round(height * 0.022))))
     ksize = 2 * radius + 1
     kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (ksize, ksize))
+    if isinstance(masks, PackedMaskSequence):
+        packed_out = PackedMaskSequence(*masks.shape)
+        for i in range(len(masks)):
+            if masks.frame_any(i):
+                packed_out[i] = cv2.dilate(masks[i], kernel)
+        return packed_out
     out = np.empty_like(masks, dtype=np.uint8)
     for i in range(masks.shape[0]):
         m = masks[i]
@@ -46,25 +59,25 @@ def dilate_inpaint_masks(masks: np.ndarray, *, height: int) -> np.ndarray:
     return out
 
 
-def merge_union_masks(mask_paths: list[Path], expected_frames: int) -> np.ndarray | None:
-    """Une múltiples archivos `.npz` de máscaras en una sola secuencia binaria `(N, H, W)`."""
-    union: np.ndarray | None = None
+def merge_union_masks(mask_paths: list[Path], expected_frames: int) -> PackedMaskSequence | None:
+    """Une múltiples archivos `.npz` de máscaras en una sola secuencia binaria `(N, H, W)`.
+
+    Trabaja a 1 bit por píxel: un plano largo a 1080p ya no necesita varios GB de RAM.
+    """
+    union: PackedMaskSequence | None = None
     for path in mask_paths:
-        if not path.is_file():
+        m = load_mask_sequence(path)
+        if m is None or len(m) == 0:
             continue
-        with np.load(path) as data:
-            m = np.asarray(data["masks"], dtype=np.uint8)
-        if m.ndim != 3 or m.shape[0] == 0:
-            continue
-        take = min(expected_frames, m.shape[0])
+        take = min(expected_frames, len(m))
         if union is None:
-            union = np.zeros((expected_frames, m.shape[1], m.shape[2]), dtype=np.uint8)
-        if m.shape[1:] != union.shape[1:]:
+            union = PackedMaskSequence(expected_frames, m.height, m.width)
+        if (m.height, m.width) != (union.height, union.width):
             for i in range(take):
-                resized = cv2.resize(m[i], (union.shape[2], union.shape[1]), interpolation=cv2.INTER_NEAREST)
-                union[i] = np.maximum(union[i], np.where(resized > 0, 255, 0).astype(np.uint8))
+                resized = cv2.resize(m[i], (union.width, union.height), interpolation=cv2.INTER_NEAREST)
+                union[i] = np.maximum(union[i], resized)
         else:
-            union[:take] = np.maximum(union[:take], np.where(m[:take] > 0, 255, 0).astype(np.uint8))
+            np.bitwise_or(union.packed[:take], m.packed[:take], out=union.packed[:take])
     return union
 
 
@@ -342,7 +355,7 @@ def _warp_rgb_with_flow(img_rgb: np.ndarray, flow: np.ndarray) -> np.ndarray:
 def _inpaint_static_shot(
     video_path: Path,
     shot: Shot,
-    dilated_masks: np.ndarray,
+    dilated_masks: np.ndarray | PackedMaskSequence,
     fps: float,
     lama: LamaInpainterSession,
     out_video: Path,
@@ -405,7 +418,7 @@ def _inpaint_static_shot(
 def _inpaint_moving_shot(
     video_path: Path,
     shot: Shot,
-    dilated_masks: np.ndarray,
+    dilated_masks: np.ndarray | PackedMaskSequence,
     fps: float,
     lama: LamaInpainterSession,
     out_video: Path,
@@ -413,32 +426,26 @@ def _inpaint_moving_shot(
     stride: int = 0,
     on_progress: Callable[[int, int], None] | None = None,
 ) -> Path:
-    """Modo cámara en movimiento: préstamo por homografía + LaMa en keyframes + flujo óptico."""
+    """Modo cámara en movimiento: LaMa en keyframes + flujo óptico entre ellos.
+
+    LaMa se ejecuta sobre la marcha al llegar a cada keyframe (una sola lectura del plano): en
+    memoria solo están los frames del tramo actual y los dos keyframes limpios que lo delimitan,
+    en vez de todos los keyframes del plano (varios GB en planos largos a 1080p).
+    """
     n, h, w = dilated_masks.shape
     eff_stride = int(stride) if int(stride) > 0 else (3 if lama.is_using_gpu else 6)
     kf_list = sorted(set(range(0, n, eff_stride)) | {n - 1})
     kf_set = set(kf_list)
 
-    # 1. Leer keyframes en memoria para préstamo temporal + LaMa.
-    kf_raw: dict[int, np.ndarray] = {}
-    with VideoFrameReader(video_path) as reader:
-        for frame_idx, rgb in reader.iter_rgb(shot.start_frame, shot.end_frame):
-            loc = frame_idx - shot.start_frame
-            if loc in kf_set:
-                kf_raw[loc] = rgb.copy()
-
-    kf_clean: dict[int, np.ndarray] = {}
-    for k in kf_list:
-        rgb_k = kf_raw[k]
+    def _clean_keyframe(rgb_k: np.ndarray, k: int) -> np.ndarray:
         m_k = dilated_masks[k]
         if not np.any(m_k):
-            kf_clean[k] = rgb_k
-            continue
+            return rgb_k
         # En cámara en movimiento, LaMa directo evita arrastrar objetos de primer plano con
         # paralaje (ej. personas frente a cámara) dentro del hueco del personaje borrado.
-        kf_clean[k] = lama.inpaint_crop(rgb_k, m_k)
+        return lama.inpaint_crop(rgb_k, m_k)
 
-    # 2. Exportar segmento a segmento rellenando frames intermedios con flujo óptico bidireccional.
+    # Exportar tramo a tramo rellenando frames intermedios con flujo óptico bidireccional.
     flow_w = min(w, _FLOW_MAX_W)
     flow_h = max(16, int(round(h * (flow_w / max(1, w)))))
 
@@ -450,18 +457,23 @@ def _inpaint_moving_shot(
         FfmpegVideoWriter(out_video, w, h, fps, audio_source=None, crf=18) as writer,
     ):
         seg_frames: list[np.ndarray] = []
-        seg_start_idx = 0
         kf_cursor = 0
+        clean_prev: np.ndarray | None = None
 
         for frame_idx, rgb in reader.iter_rgb(shot.start_frame, shot.end_frame):
             loc = frame_idx - shot.start_frame
             if loc < 0 or loc >= n:
                 continue
-            seg_frames.append(rgb.copy())
+            frame = rgb.copy()
+            seg_frames.append(frame)
+            clean_cur = _clean_keyframe(frame, loc) if loc in kf_set else None
+            if loc == kf_list[0]:
+                clean_prev = clean_cur
 
             if kf_cursor + 1 < len(kf_list) and loc == kf_list[kf_cursor + 1]:
                 a, b = kf_list[kf_cursor], kf_list[kf_cursor + 1]
-                clean_a, clean_b = kf_clean[a], kf_clean[b]
+                clean_a, clean_b = clean_prev, clean_cur
+                assert clean_a is not None and clean_b is not None
                 if kf_cursor == 0:
                     writer.write_rgb(clean_a)
                 gap = b - a
@@ -496,13 +508,13 @@ def _inpaint_moving_shot(
                 if on_progress is not None:
                     on_progress(b + 1, n)
                 seg_frames = [seg_frames[-1]]
-                seg_start_idx = b
+                clean_prev = clean_b
                 kf_cursor += 1
             elif len(kf_list) == 1 and loc == 0:
-                writer.write_rgb(kf_clean[0])
+                assert clean_prev is not None
+                writer.write_rgb(clean_prev)
                 if on_progress is not None:
                     on_progress(1, n)
-        _ = seg_start_idx
     return out_video
 
 
@@ -535,11 +547,12 @@ class HybridVideoInpainter:
         """Genera un MP4 del plano `shot` con los personajes borrados del fondo."""
         n = shot.frame_count
         union = merge_union_masks(mask_paths, n)
-        if union is None or not np.any(union):
+        if union is None or not union.any():
             return video_path
 
-        h, w = union.shape[1], union.shape[2]
+        h, w = union.height, union.width
         dilated = dilate_inpaint_masks(union, height=h)
+        del union
 
         # Muestrear ~12 frames pequeños para clasificar cámara fija vs. en movimiento.
         probe_step = max(1, n // 12)

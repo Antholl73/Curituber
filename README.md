@@ -78,7 +78,11 @@ uv sync --no-group cpu --extra cuda     # o ./scripts/install.sh --cuda  |  .\sc
 uv sync --no-group cpu --extra gpu
 ```
 
-Para forzar solo CPU en cualquier momento: `--cpu-only` o menú `[6] → GPU`.
+También puedes hacerlo desde el menú: **`[2] Reemplazar en video → [g] Gráfica`** (o **Diagnóstico → Gráfica**) muestra si se está usando la NVIDIA y, si no, la activa con un clic (detecta si ya tienes CUDA 13 + cuDNN 9 y elige la opción A o B).
+
+> **Ojo:** `uv sync` o `uv run` **sin** `--no-group cpu --extra gpu` (o `cuda`) cambian el ONNX Runtime de GPU por el de CPU, y la gráfica deja de usarse sin avisar. Usa `.venv/bin/curituber`, `./scripts/menu.sh` o `uv run --no-sync`; si ya pasó, la pantalla **Gráfica** lo detecta y lo repara.
+
+Para forzar solo CPU en cualquier momento: `--cpu-only`, menú `[6] → GPU` o `[2] → [g] Gráfica → Usar la gráfica: no`.
 
 </details>
 
@@ -94,7 +98,7 @@ Abre el menú desde el acceso directo del Escritorio, `./scripts/menu.sh`, `scri
 
 1. **Importa tu personaje (`[4]`):** pega o escribe la ruta de tu imagen PNG/JPG/WEBP (si necesitas crear una hoja de 4 vistas, copia un prompt desde **`[5]`**).
 2. **Inicia en vivo (`[1]`):** pulsa **`C`** mirando al frente para calibrar tu postura neutra.
-3. **Reemplaza en video (`[2]`):** elige un clip, marca uno o varios personajes en el selector visual (cuerpo o solo cabeza) y exporta el MP4 con audio.
+3. **Reemplaza en video (`[2]`):** elige un clip, marca uno o varios personajes en el selector visual (cuerpo o solo cabeza) y exporta el MP4 con audio. Antes de empezar verás el tiempo estimado; durante el proceso, una barra por fase con el tiempo restante (**Esc dos veces** o **Ctrl+C** cancela y lo ya calculado queda guardado). **`[v] Vista previa rápida`** procesa solo los primeros 5 s para comprobar el resultado en poco tiempo.
 4. **Ajusta si hace falta (`[3] → Editar puntos`):** corrige articulaciones, dedos, ojos o boca en el editor visual (tecla **`M`** para cambiar de modo):
 
 |                                     Cuerpo                                     |                              Cara (ojos y boca)                              |
@@ -157,6 +161,7 @@ curituber import-avatar personaje.png --edit-points                   # Importar
 curituber avatar --image personaje.png --framing stream --borderless  # Modo streamer para OBS
 curituber avatar --image personaje.png --headless --virtual-cam       # Cámara virtual sin ventana
 curituber swap-video clip.mp4 --select -o salida.mp4                  # Reemplazar personaje en video
+curituber swap-video clip.mp4 --select --preview 5                    # Vista previa de los primeros 5 s
 curituber download-models                                             # Descargar modelos IA (models/)
 ```
 

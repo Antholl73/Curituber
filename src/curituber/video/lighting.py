@@ -130,3 +130,70 @@ def composite_avatar_rgba(
 
     np.copyto(out_rgb, np.clip(blended, 0.0, 255.0).astype(np.uint8))
     return out_rgb
+
+
+def _nonzero_bbox(mask2d: np.ndarray) -> tuple[int, int, int, int] | None:
+    """Caja `(y0, y1, x0, x1)` de los píxeles `> 0` de una matriz 2D (None si no hay ninguno)."""
+    rows = np.flatnonzero(mask2d.any(axis=1))
+    if rows.size == 0:
+        return None
+    cols = np.flatnonzero(mask2d.any(axis=0))
+    return int(rows[0]), int(rows[-1]) + 1, int(cols[0]), int(cols[-1]) + 1
+
+
+def composite_avatar_rgba_inplace(
+    frame_rgb: np.ndarray,
+    avatar_rgba: np.ndarray,
+    *,
+    tint_gain: np.ndarray,
+    shadow_lift: np.ndarray | None = None,
+    tint_strength: float = 0.25,
+    fg_occlusion_mask: np.ndarray | None = None,
+    orig_rgb: np.ndarray | None = None,
+) -> np.ndarray:
+    """Igual que `composite_avatar_rgba(frame, avatar, frame, ...)`, pero solo en la zona afectada.
+
+    Fuera de la caja del avatar (y de la oclusión, si se restauran píxeles originales) la mezcla
+    deja el fondo exactamente igual, así que basta con operar en ese recorte: el resultado es
+    idéntico byte a byte y ~10× más rápido a 1080p. Requiere el tinte ya calculado (`tint_gain`)
+    porque la estimación automática de tinte mira el frame completo.
+    """
+    h, w = frame_rgb.shape[:2]
+    occ_full: np.ndarray | None = None
+    if fg_occlusion_mask is not None:
+        occ_full = (
+            fg_occlusion_mask
+            if fg_occlusion_mask.shape[:2] == (h, w)
+            else cv2.resize(fg_occlusion_mask, (w, h), interpolation=cv2.INTER_LINEAR)
+        )
+
+    box = _nonzero_bbox(avatar_rgba[:, :, 3])
+    if occ_full is not None and orig_rgb is not None:
+        occ_box = _nonzero_bbox(occ_full)
+        if occ_box is not None:
+            box = (
+                occ_box
+                if box is None
+                else (
+                    min(box[0], occ_box[0]),
+                    max(box[1], occ_box[1]),
+                    min(box[2], occ_box[2]),
+                    max(box[3], occ_box[3]),
+                )
+            )
+    if box is None:
+        return frame_rgb  # Ni avatar ni píxeles que restaurar: el frame no cambia.
+
+    y0, y1, x0, x1 = box
+    roi = frame_rgb[y0:y1, x0:x1]
+    composite_avatar_rgba(
+        roi,
+        avatar_rgba[y0:y1, x0:x1],
+        roi,
+        tint_strength=tint_strength,
+        fg_occlusion_mask=None if occ_full is None else occ_full[y0:y1, x0:x1],
+        orig_rgb=None if orig_rgb is None else orig_rgb[y0:y1, x0:x1],
+        tint_gain=tint_gain,
+        shadow_lift=shadow_lift,
+    )
+    return frame_rgb

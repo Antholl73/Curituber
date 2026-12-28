@@ -31,8 +31,12 @@ from curituber.video.contracts import (
     VideoMeta,
     VideoSwapConfig,
 )
-from curituber.video.io import FfmpegVideoWriter, VideoFrameReader
-from curituber.video.lighting import TemporalTintSmoother, composite_avatar_rgba
+from curituber.video.io import FfmpegVideoWriter, FramePrefetcher
+from curituber.video.lighting import (
+    TemporalTintSmoother,
+    composite_avatar_rgba,  # noqa: F401 - reexportado (pruebas y código externo)
+    composite_avatar_rgba_inplace,
+)
 from curituber.video.pose_adapter import compute_shot_yaw_series, track_frame_to_tracking_frame
 
 _HEAD_BONES = frozenset({"head", "jaw", "eyeL", "eyeR"})
@@ -157,6 +161,9 @@ def _load_avatar_slot(
     )
 
 
+OcclusionEntry = tuple[np.ndarray, np.ndarray]
+
+
 def render_video_swap(
     meta: VideoMeta,
     shots: list[Shot],
@@ -166,10 +173,18 @@ def render_video_swap(
     config: VideoSwapConfig,
     *,
     clean_bg_by_shot: dict[int, Path] | None = None,
-    occlusions_by_key: dict[tuple[int, int], tuple[np.ndarray, np.ndarray]] | None = None,
+    occlusions_by_key: dict[tuple[int, int], OcclusionEntry] | None = None,
+    occlusion_loader: Callable[[int, int], OcclusionEntry | None] | None = None,
     on_progress: Callable[[int, int], None] | None = None,
 ) -> int:
-    """Renderiza todos los planos del video con ModernGL offscreen y exporta el MP4 final."""
+    """Renderiza todos los planos del video con ModernGL offscreen y exporta el MP4 final.
+
+    - `occlusion_loader(shot, target)` carga las oclusiones plano a plano (solo las del plano
+      actual están en RAM); `occlusions_by_key` sigue aceptando un diccionario ya cargado.
+    - Si `on_progress` lanza una excepción (p. ej. cancelación), el MP4 a medias se borra.
+    - Cada plano escribe exactamente `shot.frame_count` frames (si el fondo limpio trae menos,
+      se repite el último) para que el audio no se desincronice.
+    """
     ctx = _create_standalone_context()
     fbo = _RgbaOffscreenBuffer(ctx, meta.width, meta.height)
     fbo.fbo.use()
@@ -181,7 +196,13 @@ def render_video_swap(
     out_buf = np.empty((meta.height, meta.width, 3), dtype=np.uint8)
     total_target_frames = sum(s.frame_count for s in shots)
     rendered = 0
-    occ_map = occlusions_by_key or {}
+    preloaded_occ = occlusions_by_key or {}
+
+    def _tick() -> None:
+        nonlocal rendered
+        rendered += 1
+        if on_progress is not None and (rendered % 15 == 0 or rendered == total_target_frames):
+            on_progress(rendered, total_target_frames)
 
     try:
         # Precargar avatares únicos una sola vez por sesión de render.
@@ -211,15 +232,20 @@ def render_video_swap(
                 tint_smoothers: dict[int, TemporalTintSmoother] = {}
                 shot_models: dict[int, list[np.ndarray]] = {}
                 shot_yaws: dict[int, np.ndarray] = {}
-                shot_has_occ = False
+                slots: dict[int, _LoadedAvatar] = {}
+                occ_map: dict[int, OcclusionEntry] = {}
                 for tgt in shot_targets:
                     slot = avatar_cache[(tgt.avatar_glb.resolve(), tgt.mode)]
+                    slots[tgt.target_id] = slot
                     retargeters[tgt.target_id] = HumanoidRetargeter(
                         config=video_retarget_cfg, rest_dirs=slot.rest_dirs
                     )
                     tint_smoothers[tgt.target_id] = TemporalTintSmoother(alpha=0.16)
-                    if (shot.index, tgt.target_id) in occ_map:
-                        shot_has_occ = True
+                    occ_entry = preloaded_occ.get((shot.index, tgt.target_id))
+                    if occ_entry is None and occlusion_loader is not None:
+                        occ_entry = occlusion_loader(shot.index, tgt.target_id)
+                    if occ_entry is not None:
+                        occ_map[tgt.target_id] = occ_entry
                     tr = tracks_by_key.get((shot.index, tgt.target_id))
                     if tr is not None:
                         shot_models[tgt.target_id] = compute_shot_model_matrices(
@@ -231,6 +257,7 @@ def render_video_swap(
                             scale_margin=config.scale_margin,
                         )
                         shot_yaws[tgt.target_id] = compute_shot_yaw_series(tr, aspect)
+                shot_has_occ = bool(occ_map)
 
                 use_clean_bg = bool(clean_bg_by_shot and shot.index in clean_bg_by_shot)
                 bg_video = clean_bg_by_shot[shot.index] if (clean_bg_by_shot and use_clean_bg) else meta.path
@@ -238,19 +265,21 @@ def render_video_swap(
                 bg_end = shot.frame_count if use_clean_bg else shot.end_frame
                 need_orig_reader = use_clean_bg and shot_has_occ
 
+                shot_written = 0
+                last_frame: np.ndarray | None = None
                 with contextlib.ExitStack() as stack:
-                    bg_reader = stack.enter_context(VideoFrameReader(bg_video))
+                    bg_frames = stack.enter_context(FramePrefetcher(bg_video, bg_start, bg_end))
                     orig_iter = (
                         iter(
-                            stack.enter_context(VideoFrameReader(meta.path)).iter_rgb(
-                                shot.start_frame, shot.end_frame
+                            stack.enter_context(
+                                FramePrefetcher(meta.path, shot.start_frame, shot.end_frame)
                             )
                         )
                         if need_orig_reader
                         else None
                     )
 
-                    for local_i, (_, bg_rgb) in enumerate(bg_reader.iter_rgb(bg_start, bg_end)):
+                    for local_i, (_, bg_rgb) in enumerate(bg_frames):
                         if local_i >= shot.frame_count:
                             break
                         if bg_rgb.shape[:2] != (meta.height, meta.width):
@@ -271,7 +300,7 @@ def render_video_swap(
                             tr = tracks_by_key.get((shot.index, tgt.target_id))
                             if tr is None or local_i >= tr.frame_count or not tr.valid[local_i]:
                                 continue
-                            occ_entry = occ_map.get((shot.index, tgt.target_id))
+                            occ_entry = occ_map.get(tgt.target_id)
                             if occ_entry is not None and local_i < len(occ_entry[1]):
                                 depth_key = float(occ_entry[1][local_i])
                             else:
@@ -281,11 +310,9 @@ def render_video_swap(
 
                         if not ordered:
                             writer.write_rgb(bg_rgb)
-                            rendered += 1
-                            if on_progress is not None and (
-                                rendered % 15 == 0 or rendered == total_target_frames
-                            ):
-                                on_progress(rendered, total_target_frames)
+                            last_frame = bg_rgb
+                            shot_written += 1
+                            _tick()
                             continue
 
                         np.copyto(out_buf, bg_rgb)
@@ -293,7 +320,7 @@ def render_video_swap(
                             models_list = shot_models.get(tgt.target_id)
                             if models_list is None or local_i >= len(models_list):
                                 continue
-                            slot = avatar_cache[(tgt.avatar_glb.resolve(), tgt.mode)]
+                            slot = slots[tgt.target_id]
                             yaws = shot_yaws.get(tgt.target_id)
                             yaw_val = float(yaws[local_i]) if (yaws is not None and local_i < len(yaws)) else None
                             tf = track_frame_to_tracking_frame(
@@ -319,17 +346,17 @@ def render_video_swap(
                                 tr.boxes[local_i],
                                 tint_strength=config.tint_strength,
                             )
-                            occ_entry = occ_map.get((shot.index, tgt.target_id))
+                            occ_entry = occ_map.get(tgt.target_id)
                             fg_occ = (
                                 occ_entry[0][local_i]
                                 if (occ_entry is not None and local_i < len(occ_entry[0]))
                                 else None
                             )
                             has_fg_px = fg_occ is not None and bool(np.any(fg_occ))
-                            composite_avatar_rgba(
+                            # Solo se mezcla la zona del avatar (idéntico al frame completo).
+                            composite_avatar_rgba_inplace(
                                 out_buf,
                                 rgba,
-                                out_buf,
                                 tint_strength=config.tint_strength,
                                 fg_occlusion_mask=fg_occ if has_fg_px else None,
                                 orig_rgb=(orig_rgb if (has_fg_px and orig_rgb is not None) else None),
@@ -338,11 +365,22 @@ def render_video_swap(
                             )
 
                         writer.write_rgb(out_buf)
-                        rendered += 1
-                        if on_progress is not None and (
-                            rendered % 15 == 0 or rendered == total_target_frames
-                        ):
-                            on_progress(rendered, total_target_frames)
+                        last_frame = out_buf
+                        shot_written += 1
+                        _tick()
+
+                # Si el fondo trae menos frames que el plano, repetir el último (o negro) para
+                # mantener la duración exacta y el audio sincronizado.
+                if shot_written < shot.frame_count:
+                    filler = (
+                        last_frame
+                        if last_frame is not None
+                        else np.zeros((meta.height, meta.width, 3), dtype=np.uint8)
+                    )
+                    for _ in range(shot.frame_count - shot_written):
+                        writer.write_rgb(filler)
+                        _tick()
+                occ_map.clear()
     finally:
         for slot in avatar_cache.values():
             slot.renderer.release()

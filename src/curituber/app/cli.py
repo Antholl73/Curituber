@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 from pathlib import Path
+import shutil
 import sys
 
 from curituber.assets.models import MODEL_SPECS, ensure_models
@@ -245,6 +246,13 @@ def _build_parser() -> argparse.ArgumentParser:
         "--audio-lipsync",
         action="store_true",
         help="Activar apertura de boca por volumen del audio (desactivado por defecto para no mover la boca con música).",
+    )
+    sv.add_argument(
+        "--preview",
+        type=float,
+        default=0.0,
+        metavar="SEGUNDOS",
+        help="Vista previa rápida: procesa solo los primeros SEGUNDOS del clip (caché aparte).",
     )
     sv.add_argument(
         "--tint",
@@ -544,16 +552,41 @@ def _run_command(args: argparse.Namespace) -> int:
                     print("[Video] Selección cancelada: no se generó ningún video.")
                     return 1
 
-        res = swap_video(
-            args.video,
-            args.out,
-            glb_path=args.glb,
-            image_path=args.image,
-            targets=selected_targets,
-            config=cfg,
-            on_status=lambda msg: print(f"[Video] {msg}"),
-            on_progress=lambda cur, tot: print(f"[Video] Render {cur}/{tot} frames"),
+        from curituber.app.video_progress import StageProgressPrinter
+        from curituber.video.contracts import VideoCancelled
+        from curituber.video.io import probe_video
+        from curituber.video.pipeline import preview_frame_count
+
+        preview_frames = 0
+        out_path = args.out
+        if args.preview and args.preview > 0:
+            preview_frames = preview_frame_count(probe_video(args.video), args.preview)
+            if out_path is None:
+                out_path = Path(args.video).with_name(f"{Path(args.video).stem}_curi_preview.mp4")
+        # En terminal la barra se reescribe en la misma línea; en logs, una línea cada 25 %.
+        printer = StageProgressPrinter(
+            lambda line: print(line, flush=True),
+            inline=sys.stdout.isatty(),
+            width=shutil.get_terminal_size((100, 24)).columns - 1,
+            indent="[Video] ",
         )
+        try:
+            res = swap_video(
+                args.video,
+                out_path,
+                glb_path=args.glb,
+                image_path=args.image,
+                targets=selected_targets,
+                config=cfg,
+                on_status=lambda msg: printer.message(f"[Video] {msg}"),
+                on_stage_progress=printer,
+                preview_frames=preview_frames,
+            )
+        except VideoCancelled:
+            printer.close(success=False)
+            print("[Video] Cancelado. Lo ya calculado queda en caché para la próxima vez.")
+            return 130
+        printer.close()
         cache_tag = "tracks=CACHE" if res.cached_tracks else "tracks=NUEVOS"
         print(
             f"[Video] Listo -> {res.output_path} | planos={len(res.shots)} | "

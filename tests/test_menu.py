@@ -310,12 +310,26 @@ def test_menu_video_flow_options_and_cache(
         ],
     )
     monkeypatch.setattr(menu_video, "missing_model_keys", lambda *a, **k: [])
+    from curituber.app import gpu_setup
+
+    fake_gpu = gpu_setup.GpuStatus(
+        gpu_name=None,
+        vram_mb=None,
+        available_providers=("CPUExecutionProvider",),
+        selected_providers=("CPUExecutionProvider",),
+        ort_version="test",
+        ort_cpu_installed=True,
+        ort_gpu_installed=False,
+        system_cuda_libs=False,
+    )
+    monkeypatch.setattr(gpu_setup, "gpu_status", lambda **_: fake_gpu)
 
     def fake_swap_video(video_path: Path, output_path: Path | None = None, **kwargs: object) -> VideoSwapResult:
         captured["video_path"] = video_path
         captured["output_path"] = output_path
         captured["targets"] = kwargs.get("targets")
         captured["config"] = kwargs.get("config")
+        captured["preview_frames"] = kwargs.get("preview_frames")
         return VideoSwapResult(
             output_path=output_path or clip.with_name("demo_curi.mp4"),
             job_dir=job.root,
@@ -369,6 +383,8 @@ def test_menu_video_flow_options_and_cache(
     assert cfg.enable_occlusion is False  # type: ignore[attr-defined]
     assert cfg.tint_strength == pytest.approx(0.40)  # type: ignore[attr-defined]
     assert cfg.scale_margin == pytest.approx(1.20)  # type: ignore[attr-defined]
+    assert cfg.occlusion_stride == 0  # type: ignore[attr-defined]
+    assert captured["preview_frames"] == 0
 
     assert clear_video_cache(cache_dir) == 1
     assert video_cache_summary(cache_dir) == (0, 0.0)
