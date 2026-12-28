@@ -104,7 +104,7 @@ def bake_face_uv_map(
     ctx.enable(moderngl.DEPTH_TEST)
     vao.render(moderngl.TRIANGLES)
     restore = previous if previous is not None else ctx.screen
-    if restore is not None:
+    if restore is not None and not isinstance(restore.mglo, moderngl.InvalidObject):
         restore.use()  # Se sigue dibujando donde se dibujaba antes
 
     for obj in (fbo, depth, vao, prog):

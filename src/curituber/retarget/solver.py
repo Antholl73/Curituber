@@ -65,6 +65,8 @@ class RetargetConfig:
     limb_decay_s: float = 1.10
     head_keepout_radius: float = 0.125
     chest_keepout_radius: float = 0.145
+    use_hand_wrist_ik: bool = True
+    hand_wrist_rot_weight: float = 1.0
     transition: PoseTransitionConfig = field(default_factory=PoseTransitionConfig)
 
 
@@ -279,6 +281,10 @@ class HumanoidRetargeter:
         face_weight = (
             1.0 if frame.face_detected else float(np.clip(frame.face_pose_confidence, 0.0, 1.0))
         )
+        # Cuando el cuerpo gira más de 75° hacia perfil/espalda, soltar la orientación facial
+        # mundial para que la cabeza gire con el torso en vez de torcer el cuello hacia cámara.
+        yaw_guard = float(np.clip((105.0 - abs(base_yaw_deg)) / 30.0, 0.0, 1.0))
+        face_weight *= yaw_guard
         q_pose_head_rel = quat_identity()
         nose_dir = normalize(world_gl[0] - sh_mid)
         if float(np.linalg.norm(nose_dir)) > 1e-4:
@@ -410,8 +416,13 @@ class HumanoidRetargeter:
         l_dir, mem.lower_dir, mem.lower_ts = self._hold_or_decay_dir(
             raw_l_dir, mem.lower_dir, mem.lower_ts, fallback_lower_dir, frame.timestamp_s
         )
+        prefer_back = mem.behind_head
+        if not prefer_back and not self.config.use_hand_wrist_ik and u_dir is not None and l_dir is not None:
+            front_dir = quat_rotate_vec(chest_world, self._axis_z)
+            if float(np.dot(u_dir * 0.26 + l_dir * 0.24, front_dir)) < -0.05:
+                prefer_back = True
         l_dir = self._apply_arm_keepout(
-            clav_world, chest_world, chest_center, side, u_dir, l_dir, prefer_back=mem.behind_head
+            clav_world, chest_world, chest_center, side, u_dir, l_dir, prefer_back=prefer_back
         )
 
         u_rot, l_rot, lower_world = solve_limb_chain(
@@ -427,14 +438,18 @@ class HumanoidRetargeter:
         rotations[lower_k] = l_rot
 
         if hand_det:
-            raw_hand = hand_target_rotation(
-                hand_w, lower_world, self._rest_dirs[hand_k], is_left=(side == "left")
-            )
-            fa_twist, hand_rem = split_axial_twist(
-                raw_hand, self._rest_dirs[lower_k], fraction=0.50
-            )
-            rotations[lower_k] = quat_normalize(quat_mul(l_rot, fa_twist))
-            rotations[hand_k] = hand_rem
+            rot_w = float(np.clip(self.config.hand_wrist_rot_weight, 0.0, 1.0))
+            if rot_w > 0.01:
+                raw_hand = hand_target_rotation(
+                    hand_w, lower_world, self._rest_dirs[hand_k], is_left=(side == "left")
+                )
+                if rot_w < 0.999:
+                    raw_hand = quat_slerp(quat_identity(), raw_hand, rot_w)
+                fa_twist, hand_rem = split_axial_twist(
+                    raw_hand, self._rest_dirs[lower_k], fraction=0.50
+                )
+                rotations[lower_k] = quat_normalize(quat_mul(l_rot, fa_twist))
+                rotations[hand_k] = hand_rem
             self._solve_fingers(side, hand_w, openness, together_t, rotations)
 
     def _finger_rest_xz(self, side: str, fname: str) -> np.ndarray:
@@ -576,25 +591,29 @@ class HumanoidRetargeter:
                 frame.right_hand_openness,
             ),
         )
-        ik_targets: dict[str, tuple[np.ndarray, float, bool] | None] = {}
-        for side, sign, _, el_i, wr_i, _, _, hand_det, hand_w, hand_img, _ in arm_specs:
-            ik_targets[side] = estimate_wrist_target_3d(
-                frame,
-                cal,
-                world_gl,
-                chest_world,
-                chest_center,
-                sign,
-                hand_det,
-                hand_img,
-                hand_w,
-                el_i,
-                wr_i,
-                vis,
-                self.config.min_limb_visibility,
-                depth_filter=self._arm_mem[side].depth_filter,
-                together_t=together_t,
-            )
+        ik_targets: dict[str, tuple[np.ndarray, float, bool] | None] = {
+            "left": None,
+            "right": None,
+        }
+        if self.config.use_hand_wrist_ik:
+            for side, sign, _, el_i, wr_i, _, _, hand_det, hand_w, hand_img, _ in arm_specs:
+                ik_targets[side] = estimate_wrist_target_3d(
+                    frame,
+                    cal,
+                    world_gl,
+                    chest_world,
+                    chest_center,
+                    sign,
+                    hand_det,
+                    hand_img,
+                    hand_w,
+                    el_i,
+                    wr_i,
+                    vis,
+                    self.config.min_limb_visibility,
+                    depth_filter=self._arm_mem[side].depth_filter,
+                    together_t=together_t,
+                )
 
         ik_l, ik_r = ik_targets["left"], ik_targets["right"]
         if together_t > 0.01 and ik_l is not None and ik_r is not None and not (ik_l[2] or ik_r[2]):
