@@ -17,7 +17,13 @@ from curituber.app.menu_base import (
     find_index,
 )
 from curituber.app.tui import MenuItem, copy_to_clipboard, menu_section, wrap_lines
-from curituber.assets.models import MODEL_SPECS, ensure_models, get_models_dir
+from curituber.assets.models import (
+    MODEL_SPECS,
+    SAM21_MODEL_KEYS,
+    VIDEO_MODEL_KEYS,
+    ensure_models,
+    get_models_dir,
+)
 from curituber.output.platform_setup import build_streaming_guide
 
 
@@ -319,10 +325,27 @@ class SetupScreens(MenuBase):
     # --- 7. Diagnóstico y modelos IA --------------------------------------------------------
 
     def action_tools(self) -> None:
-        """7. Modelos de IA instalados, prueba del tracker y descargas."""
+        """Modelos de IA instalados, prueba del tracker y descargas."""
         m_dir = get_models_dir(self.models_dir)
         model_lines = []
+        sam_set = set(SAM21_MODEL_KEYS)
+        sam_shown = False
         for key, spec in MODEL_SPECS.items():
+            if key in sam_set:
+                if sam_shown:
+                    continue
+                sam_shown = True
+                sam_paths = [m_dir / MODEL_SPECS[k].filename for k in SAM21_MODEL_KEYS]
+                present = [p for p in sam_paths if p.is_file()]
+                if len(present) == len(sam_paths):
+                    mb = sum(p.stat().st_size for p in present) / (1024 * 1024)
+                    st = self._ui.ok(f"{mb:5.1f} MB")
+                else:
+                    st = self._ui.warn(f" {len(present)}/{len(sam_paths)} ")
+                model_lines.append(
+                    f"{'sam21_tiny':<12} [{'video':<8}] {st}  {self._ui.dim('sam21_tiny/ (6 archivos)')}"
+                )
+                continue
             path = m_dir / spec.filename
             status = (
                 self._ui.ok(f"{path.stat().st_size / (1024 * 1024):5.1f} MB")
@@ -332,14 +355,15 @@ class SetupScreens(MenuBase):
             model_lines.append(
                 f"{key:<12} [{spec.group:<8}] {status}  {self._ui.dim(spec.filename)}"
             )
-        models_box = self._ui.render_box("Modelos locales de IA (models/)", model_lines)
+        models_box = self._ui.render_box("Modelos locales (models/)", model_lines)
         options = [
-            MenuItem("track", "Probar solo tracker de cámara (diagnóstico)", key="1"),
-            MenuItem("download", "Descargar modelos faltantes", key="2"),
-            MenuItem("back", "Volver al menú principal", key="0"),
+            MenuItem("track", "Probar tracker de cámara", key="1"),
+            MenuItem("download", "Descargar modelos faltantes (todos)", key="2"),
+            MenuItem("download_video", "Descargar solo modelos de video", key="3", hint="SAM 2.1 + LaMa"),
+            MenuItem("back", "Volver", key="0"),
         ]
         choice, _ = self._ui.select(
-            "Diagnóstico y modelos IA",
+            "Diagnóstico y modelos",
             options,
             header_boxes=[models_box],
             cancel_value="back",
@@ -367,3 +391,7 @@ class SetupScreens(MenuBase):
             with self._ui.busy():
                 ensure_models(models_dir=m_dir)
             self._set_status("ok", "Modelos verificados / descargados.")
+        elif choice == "download_video":
+            with self._ui.busy():
+                ensure_models(keys=list(VIDEO_MODEL_KEYS), models_dir=m_dir)
+            self._set_status("ok", "Modelos de video verificados / descargados.")

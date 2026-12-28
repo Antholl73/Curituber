@@ -16,6 +16,7 @@ import unicodedata
 from urllib.parse import unquote, urlsplit
 
 IMAGE_SUFFIXES = (".png", ".jpg", ".jpeg", ".webp")
+VIDEO_SUFFIXES = (".mp4", ".mkv", ".mov", ".webm", ".avi", ".m4v")
 
 # Marcas de "pegado entre corchetes" que algunas terminales mandan alrededor de lo pegado.
 _PASTE_MARKS = re.compile(r"\x1b\[20[01]~")
@@ -130,4 +131,20 @@ def image_path_problem(path: Path) -> str | None:
             image.verify()
     except (OSError, UnidentifiedImageError, SyntaxError, ValueError):
         return "No es una imagen válida o está dañada."
+    return None
+
+
+def video_path_problem(path: Path) -> str | None:
+    """Motivo claro por el que `path` no sirve como video de entrada (`None` si sirve)."""
+    try:
+        exists = path.exists()
+    except OSError:
+        exists = False
+    if not exists:
+        return "No existe ese archivo."
+    if path.is_dir():
+        return "Es una carpeta: elige un video de dentro."
+    if path.suffix.lower() not in VIDEO_SUFFIXES:
+        kind = path.suffix or "sin extensión"
+        return f"Formato no admitido ({kind}): usa MP4, MKV, MOV o WEBM."
     return None

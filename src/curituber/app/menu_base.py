@@ -163,7 +163,7 @@ class MenuBase:
             else:
                 tag = self._ui.err("✗")
             lines.extend(("---", f"{tag} {msg}"))
-        return self._ui.render_box("CURITUBER · Avatar 3D en tiempo real", lines, width=width)
+        return self._ui.render_box("CURITUBER", lines, width=width)
 
     def _launch_avatar(self, glb: Path | None) -> None:
         """Inicia el modo en vivo con `glb` (o el maniquí) y resume FPS y RAM."""

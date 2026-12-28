@@ -40,7 +40,7 @@ class _Rule:
 
 _DOWNLOAD_HINTS = (
     "Comprueba tu conexión a internet y vuelve a intentarlo.",
-    "En [7] Diagnóstico y modelos IA puedes descargar los modelos de nuevo.",
+    "En [8] Diagnóstico y modelos puedes descargar los modelos de nuevo.",
 )
 # Del caso más concreto al más general: gana la primera regla que encaja.
 _RULES = (
@@ -50,13 +50,13 @@ _RULES = (
         (
             "Cierra otros programas pesados (navegador, juegos, OBS) y repite.",
             "Prueba con una imagen más pequeña (menos de 2000 px de lado).",
-            "Si usas la GPU, desactívala en [5] Configurar (opción GPU) y usa la CPU.",
+            "Si usas la GPU, desactívala en [6] Cámara y vista (opción GPU) y usa la CPU.",
         ),
     ),
     _Rule(
         ("no space left", "enospc", "errno 28"),
         "El disco está lleno: no se pudo guardar el archivo.",
-        ("Libera espacio en el disco (borra avatares viejos en [2] Mis avatares) y repite.",),
+        ("Libera espacio en el disco (borra avatares viejos en [3] Mis avatares) y repite.",),
     ),
     _Rule(
         ("silueta", "triángulos", "demasiado pequeña"),
@@ -87,17 +87,26 @@ _RULES = (
         _DOWNLOAD_HINTS,
     ),
     _Rule(
+        ("ffmpeg", "ffprobe"),
+        "Falta `ffmpeg` en el sistema para procesar audio y exportar video MP4.",
+        (
+            "Linux: instala `ffmpeg` (pacman -S ffmpeg / apt install ffmpeg / dnf install ffmpeg).",
+            "Windows: `winget install --id Gyan.FFmpeg -e` (y abre una nueva terminal).",
+            "macOS: `brew install ffmpeg`.",
+        ),
+    ),
+    _Rule(
         ("cuda", "cudnn", "cublas", "executionprovider", "libnvinfer", "directml"),
         "La tarjeta gráfica (GPU) no se pudo usar para la IA.",
         (
-            "Desactiva la GPU en [5] Configurar: con la CPU funciona igual, solo más lento.",
+            "Desactiva la GPU en [6] Cámara y vista: con la CPU funciona igual, solo más lento.",
             "Para usar la GPU instala el extra de CUDA (ver «Usar la GPU» en el README).",
         ),
     ),
     _Rule(
         (".onnx", ".task", "modelo desconocido"),
         "Falta un modelo de IA o no se pudo abrir.",
-        ("Descárgalos en [7] Diagnóstico y modelos IA → descargar modelos.",),
+        ("Descárgalos en [8] Diagnóstico y modelos → descargar modelos.",),
     ),
     _Rule(
         ("se perdió la cámara",),
@@ -112,13 +121,13 @@ _RULES = (
         "No se pudo abrir la cámara: puede estar desconectada o en uso por otra aplicación.",
         (
             "Cierra otras apps que usen la cámara (OBS, navegador, Discord, Zoom).",
-            "Elige otra cámara en [5] Configurar → Cámara, o pruébala en [7] Diagnóstico.",
+            "Elige otra cámara en [6] Cámara y vista → Cámara, o pruébala en [8] Diagnóstico.",
         ),
     ),
     _Rule(
         ("v4l2loopback", "pyvirtualcam", "cámara virtual", "virtual camera", "unity capture"),
         "La cámara virtual no está disponible en este equipo.",
-        ("Sigue los pasos de [6] Guía OBS y Cámara Virtual para activarla.",),
+        ("Sigue los pasos de [7] OBS y Cámara Virtual para activarla.",),
     ),
     _Rule(
         ("glfw", "opengl", "moderngl", "no se pudo crear la ventana", "failed to open display"),

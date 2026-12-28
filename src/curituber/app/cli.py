@@ -79,7 +79,7 @@ def _build_parser() -> argparse.ArgumentParser:
     dl = sub.add_parser("download-models", help="Descarga modelos ligeros locales.")
     dl.add_argument(
         "--group",
-        choices=["all", "tracking", "oneshot"],
+        choices=["all", "tracking", "oneshot", "video"],
         default="all",
         help="Grupo de modelos a descargar.",
     )
@@ -204,6 +204,119 @@ def _build_parser() -> argparse.ArgumentParser:
         "target",
         help="Slot [1-9], 0/mannequin, next/prev, nombre parcial en caché o ruta a .glb.",
     )
+
+    sv = sub.add_parser(
+        "swap-video",
+        help="Hito 6: reemplaza personajes en un video corto y exporta un MP4 con audio.",
+    )
+    sv.add_argument("video", type=Path, help="Ruta del video de entrada (.mp4, .mkv, .webm).")
+    sv.add_argument(
+        "-o",
+        "--out",
+        type=Path,
+        default=None,
+        help="Ruta del MP4 de salida (por defecto <video>_curi.mp4).",
+    )
+    sv.add_argument("--glb", type=Path, default=None, help="Ruta a avatar .glb cacheado.")
+    sv.add_argument(
+        "--image",
+        type=Path,
+        default=None,
+        help="Imagen de referencia para construir/cargar el avatar 3D.",
+    )
+    sv.add_argument(
+        "--mode",
+        choices=["body", "head"],
+        default="body",
+        help="Modo de reemplazo: body (cuerpo completo) o head (solo cabeza).",
+    )
+    sv.add_argument(
+        "--no-scenes",
+        action="store_true",
+        help="Desactivar detección automática de cortes de plano.",
+    )
+    sv.add_argument(
+        "--scene-threshold",
+        type=float,
+        default=0.42,
+        help="Umbral de detección de cortes de plano (por defecto 0.42).",
+    )
+    sv.add_argument(
+        "--audio-lipsync",
+        action="store_true",
+        help="Activar apertura de boca por volumen del audio (desactivado por defecto para no mover la boca con música).",
+    )
+    sv.add_argument(
+        "--tint",
+        type=float,
+        default=0.25,
+        help="Intensidad [0..1] del tinte ambiental sobre el avatar (por defecto 0.25).",
+    )
+    sv.add_argument(
+        "--scale-margin",
+        type=float,
+        default=1.12,
+        help="Factor de cobertura de tamaño sobre el personaje original (por defecto 1.12).",
+    )
+    sv.add_argument(
+        "--max-frames",
+        type=int,
+        default=0,
+        help="Procesar solo los primeros N frames (0 = clip completo).",
+    )
+    sv.add_argument(
+        "--force-retrack",
+        action="store_true",
+        help="Recalcular máscaras y poses ignorando el caché del trabajo.",
+    )
+    sv.add_argument(
+        "--select",
+        action="store_true",
+        help="Abrir selector interactivo para elegir personaje(s) por plano con clic y vista previa SAM 2.1.",
+    )
+    sv.add_argument(
+        "--target",
+        dest="targets",
+        action="append",
+        default=[],
+        help=(
+            "Seleccionar personaje por CLI: SHOT:X,Y[;[-]X2,Y2][@FRAME][:body|head[:ruta.glb]] "
+            "(repetible para varios personajes)."
+        ),
+    )
+    sv.add_argument(
+        "--mask-stride",
+        type=int,
+        default=0,
+        help="Paso de frames para SAM 2.1 (0=auto: 1 en GPU, 6 en CPU con flujo óptico).",
+    )
+    sv.add_argument(
+        "--no-inpaint",
+        action="store_true",
+        help="Desactivar borrado del personaje original en el fondo (vista rápida).",
+    )
+    sv.add_argument(
+        "--inpaint-stride",
+        type=int,
+        default=0,
+        help="Paso de frames para LaMa en cámara móvil (0=auto: 3 en GPU, 6 en CPU; fija=mediana).",
+    )
+    sv.add_argument(
+        "--no-occlusion",
+        action="store_true",
+        help="Desactivar oclusiones de primer plano con Depth Anything V2.",
+    )
+    sv.add_argument(
+        "--occlusion-stride",
+        type=int,
+        default=0,
+        help="Paso de frames para oclusiones Depth V2 (0=auto: 2 en GPU, 4 en CPU).",
+    )
+    sv.add_argument(
+        "--cpu-only",
+        action="store_true",
+        help="Ejecutar los modelos ONNX de video estrictamente en CPU.",
+    )
     return parser
 
 
@@ -246,6 +359,7 @@ _ERROR_TITLES = {
     "avatar": "No se pudo iniciar el avatar en vivo",
     "switch": "No se pudo cambiar de avatar",
     "stream-setup": "No se pudo preparar la guía de streaming",
+    "swap-video": "No se pudo procesar el video",
 }
 
 
@@ -363,6 +477,88 @@ def _run_command(args: argparse.Namespace) -> int:
 
         cmd_path = request_live_switch(args.target)
         print(f"[Switch] Orden enviada ({args.target}) -> {cmd_path}")
+        return 0
+
+    if args.command == "swap-video":
+        from curituber.app.video_picker_model import AvatarOption, parse_cli_target_specs
+        from curituber.assets.mannequin import ensure_default_mannequin
+        from curituber.avatar.catalog import list_cached_avatars
+        from curituber.video import VideoSwapConfig, analyze_video_shots, swap_video
+
+        cfg = VideoSwapConfig(
+            mode=args.mode,
+            prefer_gpu=not args.cpu_only,
+            use_audio_lipsync=args.audio_lipsync,
+            detect_scenes=not args.no_scenes,
+            scene_threshold=args.scene_threshold,
+            max_frames=args.max_frames,
+            force_retrack=args.force_retrack,
+            mask_stride=max(0, int(args.mask_stride)),
+            inpaint_background=not args.no_inpaint,
+            inpaint_stride=max(0, int(args.inpaint_stride)),
+            enable_occlusion=not args.no_occlusion,
+            occlusion_stride=max(0, int(args.occlusion_stride)),
+            tint_strength=max(0.0, min(1.0, float(args.tint))),
+            scale_margin=max(0.75, min(1.60, float(args.scale_margin))),
+        )
+
+        selected_targets = None
+        if args.select or args.targets:
+            if args.image is not None:
+                default_glb = build_or_load_avatar(args.image).glb_path
+            elif args.glb is not None:
+                default_glb = Path(args.glb).resolve()
+            else:
+                default_glb = ensure_default_mannequin()
+
+            _, shots, job = analyze_video_shots(
+                args.video,
+                detect_scenes=cfg.detect_scenes,
+                scene_threshold=cfg.scene_threshold,
+                max_frames=cfg.max_frames,
+            )
+            if args.targets:
+                selected_targets = parse_cli_target_specs(
+                    args.targets, shots, default_glb, default_mode=cfg.mode
+                )
+            else:
+                from curituber.app.video_picker import pick_video_targets
+
+                avatars: list[AvatarOption] = [AvatarOption(default_glb.stem, default_glb)]
+                seen = {default_glb.resolve()}
+                for entry in list_cached_avatars():
+                    p = entry.path.resolve()
+                    if p not in seen:
+                        avatars.append(AvatarOption(entry.name, p))
+                        seen.add(p)
+                prev_targets = job.load_targets()
+                selected_targets = pick_video_targets(
+                    args.video,
+                    shots,
+                    avatars,
+                    default_mode=cfg.mode,
+                    initial_targets=prev_targets,
+                    prefer_gpu=cfg.prefer_gpu,
+                )
+                if not selected_targets:
+                    print("[Video] Selección cancelada: no se generó ningún video.")
+                    return 1
+
+        res = swap_video(
+            args.video,
+            args.out,
+            glb_path=args.glb,
+            image_path=args.image,
+            targets=selected_targets,
+            config=cfg,
+            on_status=lambda msg: print(f"[Video] {msg}"),
+            on_progress=lambda cur, tot: print(f"[Video] Render {cur}/{tot} frames"),
+        )
+        cache_tag = "tracks=CACHE" if res.cached_tracks else "tracks=NUEVOS"
+        print(
+            f"[Video] Listo -> {res.output_path} | planos={len(res.shots)} | "
+            f"frames={res.frames_rendered} | {cache_tag} | tiempo={res.elapsed_s:.2f}s"
+        )
         return 0
 
     if args.command == "avatar":

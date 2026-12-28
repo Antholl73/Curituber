@@ -154,26 +154,26 @@ def test_terminal_menu_import_edit_delete_configure_and_run(
         "curituber.app.points_editor.edit_points", lambda img, pts: {**pts, "nariz": (0.5, 0.2)}
     )
 
-    # Secuencia en el menú reorganizado:
-    # - Opción 2 (Mis avatares) -> #1 (old_glb) -> [3] editar puntos -> reconstruir [s] -> eliminar old_glb [s] -> [0] volver
-    # - Opción 5 (Configurar) -> [2] cambiar fondo (transparent->green), [3] PIP (sí->no), Enter volver
-    # - Opción 1 (Iniciar avatar en vivo con el modelo activo new_glb)
-    # - Opción 2 (Mis avatares) -> #1 (new_glb) -> [6] eliminar -> [s] confirmar -> [n] no borrar puntos -> [0] volver
+    # Secuencia en el menú:
+    # - Opción 3 (Mis avatares) -> #1 (old_glb) -> [3] editar puntos -> reconstruir [s] -> eliminar old_glb [s] -> [0] volver
+    # - Opción 6 (Cámara y vista) -> [2] cambiar fondo (transparent->green), [3] PIP (sí->no), Enter volver
+    # - Opción 1 (Avatar en vivo con el modelo activo new_glb)
+    # - Opción 3 (Mis avatares) -> #1 (new_glb) -> [6] eliminar -> [s] confirmar -> [n] no borrar puntos -> [0] volver
     # - Opción 0 (salir)
     answers = iter(
         [
-            "2",
+            "3",
             "1",
             "3",
             "s",
             "s",
             "0",
-            "5",
+            "6",
             "2",
             "3",
             "",
             "1",
-            "2",
+            "3",
             "1",
             "6",
             "s",
@@ -213,9 +213,9 @@ def test_menu_arrow_navigation_boxes_and_ai_prompt_copy(
     assert all(visible_width(line) == 64 for line in box)
 
     # 2) Navegación real con flechas saltando automáticamente las cabeceras de sección:
-    #    - 4x DOWN -> [5] Configurar (live->avatars->import->prompts->config), ENTER
+    #    - 5x DOWN -> [6] Cámara y vista (live->video->avatars->import->prompts->config), ENTER
     #      -> DOWN (encuadre->fondo) -> RIGHT cambia fondo (transparent->green), ESC vuelve
-    #    - 1x UP -> [4] Prompts para hojas IA, ENTER -> DOWN (prompt español), ENTER copia, ESC vuelve
+    #    - 1x UP -> [5] Prompts para hojas IA, ENTER -> DOWN (prompt español), ENTER copia, ESC vuelve
     #    - ESC sale del menú
     copied: list[str] = []
     monkeypatch.setattr(
@@ -224,6 +224,7 @@ def test_menu_arrow_navigation_boxes_and_ai_prompt_copy(
 
     keys = iter(
         [
+            "DOWN",
             "DOWN",
             "DOWN",
             "DOWN",
@@ -251,7 +252,126 @@ def test_menu_arrow_navigation_boxes_and_ai_prompt_copy(
     assert copied == [AI_SHEET_PROMPTS[1].text]
     assert any("Prompt copiado al portapapeles (wl-copy)" in line for line in lines)
     assert any("╭─" in line for line in lines)
-    assert any("MIS AVATARES" in line for line in lines)
+    assert any("AVATARES" in line for line in lines)
+
+
+def test_menu_video_flow_options_and_cache(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from curituber.app import menu_video
+    from curituber.app.pasted_path import video_path_problem
+    from curituber.video.contracts import (
+        PointPrompt,
+        Shot,
+        TargetSpec,
+        VideoMeta,
+        VideoSwapResult,
+    )
+    from curituber.video.job import VideoJob, clear_video_cache, video_cache_summary
+
+    cache_dir = tmp_path / "cache"
+    clip = tmp_path / "demo.mp4"
+    clip.write_bytes(b"fake mp4 data")
+    bad = tmp_path / "nota.txt"
+    bad.write_text("hola", encoding="utf-8")
+    assert video_path_problem(clip) is None
+    assert video_path_problem(bad) is not None
+    assert video_path_problem(tmp_path / "no_existe.mp4") is not None
+
+    glb = avatars_dir(cache_dir) / "hero_1234567890ab.glb"
+    _write_dummy_avatar(glb, views=4)
+
+    meta = VideoMeta(path=clip, width=640, height=360, fps=30.0, frame_count=60, duration_s=2.0)
+    shots = [Shot(0, 0, 60)]
+    job = VideoJob(cache_dir / "video_jobs" / "demo_fake")
+    job.ensure_dirs()
+    (job.root / "meta.json").write_text("{}", encoding="utf-8")
+
+    n_jobs, mb_jobs = video_cache_summary(cache_dir)
+    assert n_jobs == 1 and mb_jobs >= 0.0
+
+    captured: dict[str, object] = {}
+
+    monkeypatch.setattr(
+        "curituber.video.pipeline.analyze_video_shots",
+        lambda *a, **k: (meta, shots, job),
+    )
+    monkeypatch.setattr(
+        "curituber.app.video_picker.pick_video_targets",
+        lambda *a, **k: [
+            TargetSpec(
+                target_id=0,
+                shot_index=0,
+                avatar_glb=glb,
+                mode="body",
+                prompts=(PointPrompt(0.5, 0.5, True),),
+                init_frame=0,
+            )
+        ],
+    )
+    monkeypatch.setattr(menu_video, "missing_model_keys", lambda *a, **k: [])
+
+    def fake_swap_video(video_path: Path, output_path: Path | None = None, **kwargs: object) -> VideoSwapResult:
+        captured["video_path"] = video_path
+        captured["output_path"] = output_path
+        captured["targets"] = kwargs.get("targets")
+        captured["config"] = kwargs.get("config")
+        return VideoSwapResult(
+            output_path=output_path or clip.with_name("demo_curi.mp4"),
+            job_dir=job.root,
+            meta=meta,
+            shots=tuple(shots),
+            frames_rendered=60,
+            elapsed_s=1.2,
+            cached_tracks=False,
+        )
+
+    monkeypatch.setattr("curituber.video.pipeline.swap_video", fake_swap_video)
+
+    # Flujo completo en [2] Reemplazar en video:
+    # - [2] abrir Video -> [1] Elegir clip -> ruta clip
+    # - [2] Seleccionar personajes (mock picker)
+    # - [4] Cambiar modo (body -> head), [5] Fondo (borrar -> mantener), [6] Oclusiones (sí -> no)
+    # - [7] Más opciones -> [6] Tinte (25% -> 40%), [7] Margen (1.12 -> 1.20), [0] volver
+    # - [3] Generar video -> [0] volver -> [0] salir
+    answers = iter(
+        [
+            "2",
+            "1",
+            str(clip),
+            "2",
+            "4",
+            "5",
+            "6",
+            "7",
+            "6",
+            "7",
+            "0",
+            "3",
+            "0",
+            "0",
+        ]
+    )
+    menu = TerminalMenu(
+        cache_dir=cache_dir,
+        input_fn=lambda _: next(answers),
+        output_fn=lambda _: None,
+    )
+    assert menu.run() == 0
+
+    cfg = captured["config"]
+    tgts = captured["targets"]
+    assert captured["video_path"] == clip
+    assert captured["output_path"] == clip.with_name("demo_curi.mp4")
+    assert len(tgts) == 1 and tgts[0].mode == "head"  # type: ignore[index]
+    assert cfg.mode == "head"  # type: ignore[attr-defined]
+    assert cfg.inpaint_background is False  # type: ignore[attr-defined]
+    assert cfg.enable_occlusion is False  # type: ignore[attr-defined]
+    assert cfg.tint_strength == pytest.approx(0.40)  # type: ignore[attr-defined]
+    assert cfg.scale_margin == pytest.approx(1.20)  # type: ignore[attr-defined]
+
+    assert clear_video_cache(cache_dir) == 1
+    assert video_cache_summary(cache_dir) == (0, 0.0)
 
 
 def test_menu_stays_lightweight_without_loading_heavy_backends() -> None:
