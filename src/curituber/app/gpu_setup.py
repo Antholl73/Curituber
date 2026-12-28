@@ -98,7 +98,7 @@ class GpuStatus:
         """Hay gráfica NVIDIA (Linux/Windows) pero ONNX Runtime todavía no la usa."""
         return (
             self.gpu_name is not None
-            and sys.platform in ("linux", "win32")
+            and _os() in ("linux", "win32")
             and self.accelerator != "CUDAExecutionProvider"
         )
 
@@ -123,7 +123,7 @@ class GpuStatus:
             return f"en uso ({self.accelerator.replace('ExecutionProvider', '')})"
         if self.gpu_name is None:
             return "no hay gráfica NVIDIA"
-        if sys.platform not in ("linux", "win32"):
+        if _os() not in ("linux", "win32"):
             return "este sistema no usa CUDA"
         if self.has_conflict:
             return "tapada por el ONNX Runtime de CPU"
@@ -190,6 +190,11 @@ class GpuStatus:
         if not self.ort_gpu_installed:
             return f"Hay gráfica {self.gpu_name}, pero falta ONNX Runtime GPU: se usa la CPU."
         return f"Hay gráfica {self.gpu_name}, pero faltan CUDA o cuDNN 9: se usa la CPU."
+
+
+def _os() -> str:
+    """Sistema operativo (aparte para que los tests prueben los estados de Linux en cualquiera)."""
+    return sys.platform
 
 
 def _dist_installed(name: str) -> bool:
