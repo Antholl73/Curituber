@@ -331,7 +331,7 @@ def _probe_and_repair(auto_repair: bool) -> None:
             return
         if enable_gpu_command(action.extra) is None:
             return
-        if sys.platform == "win32" and onnxruntime_loaded_here():
+        if _os() == "win32" and onnxruntime_loaded_here():
             return  # Windows no deja cambiar DLL cargadas: lo hará el botón con Curituber cerrado
         _phase = "reparando"
         ok, msg = run_enable_gpu(action.extra)

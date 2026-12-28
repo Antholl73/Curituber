@@ -77,6 +77,7 @@ def test_background_probe_repairs_the_uv_run_conflict(monkeypatch: pytest.Monkey
     monkeypatch.setattr(gpu_setup, "_probe_status", fake_probe)
     monkeypatch.setattr(gpu_setup, "run_enable_gpu", fake_enable)
     monkeypatch.setattr(gpu_setup, "enable_gpu_command", lambda extra: ["uv", "sync", extra])
+    monkeypatch.setattr(gpu_setup, "onnxruntime_loaded_here", lambda: False)
     monkeypatch.setattr(gpu_setup, "_cached_status", None)
     monkeypatch.setattr(gpu_setup, "_background", None)
     monkeypatch.setattr(gpu_setup, "auto_repair_message", "")
@@ -87,6 +88,22 @@ def test_background_probe_repairs_the_uv_run_conflict(monkeypatch: pytest.Monkey
     assert calls == ["gpu"] and status.using_gpu
     assert gpu_setup.auto_repair_message.startswith("Gráfica reparada")
     assert gpu_setup.background_phase() == ""
+
+
+def test_windows_does_not_repair_while_onnxruntime_is_loaded(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Windows no deja cambiar DLL en uso: con ONNX ya cargado, lo hará el botón (con aviso)."""
+    tapada = _status(ort_cpu_installed=True, ort_gpu_installed=True, system_cuda_libs=True)
+    monkeypatch.setattr(gpu_setup, "_os", lambda: "win32")
+    monkeypatch.setattr(gpu_setup, "_probe_status", lambda: tapada)
+    monkeypatch.setattr(gpu_setup, "enable_gpu_command", lambda extra: ["uv", "sync", extra])
+    monkeypatch.setattr(gpu_setup, "onnxruntime_loaded_here", lambda: True)
+    monkeypatch.setattr(gpu_setup, "run_enable_gpu", lambda *a, **k: pytest.fail("no debe instalar"))
+    monkeypatch.setattr(gpu_setup, "_cached_status", None)
+    monkeypatch.setattr(gpu_setup, "_background", None)
+    monkeypatch.setattr(gpu_setup, "auto_repair_message", "")
+    gpu_setup.probe_in_background()
+    gpu_setup.wait_ready()
+    assert gpu_setup.auto_repair_message == ""
 
 
 def test_background_probe_never_installs_what_was_not_chosen(monkeypatch: pytest.MonkeyPatch) -> None:
