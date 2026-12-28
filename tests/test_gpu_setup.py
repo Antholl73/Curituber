@@ -27,7 +27,7 @@ def _status(**kw: object) -> GpuStatus:
 
 @pytest.fixture(autouse=True)
 def _linux(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(gpu_setup.sys, "platform", "linux")
+    monkeypatch.setattr(gpu_setup, "_os", lambda: "linux")
 
 
 def test_each_state_offers_exactly_the_fix_it_needs() -> None:
@@ -108,6 +108,9 @@ def test_gpu_screen_shows_state_and_single_fix(monkeypatch: pytest.MonkeyPatch) 
     monkeypatch.setattr(gpu_setup, "_cached_status", tapada)
     monkeypatch.setattr(gpu_setup, "_background", None)
     monkeypatch.setattr(gpu_setup, "run_enable_gpu", lambda *a, **k: pytest.fail("no debe instalar"))
+    # Igual en cualquier equipo de CI: con «uv» en el PATH y sin ONNX Runtime ya cargado.
+    monkeypatch.setattr(gpu_setup, "enable_gpu_command", lambda extra: ["uv", "sync", "--extra", extra])
+    monkeypatch.setattr(gpu_setup, "onnxruntime_loaded_here", lambda: False)
     answers = iter(["7", "2", "n", "0", "0"])  # Gráfica -> Reparar -> «no» -> volver -> salir
     lines: list[str] = []
     menu = TerminalMenu(input_fn=lambda _: next(answers), output_fn=lines.append)

@@ -12,6 +12,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 from types import TracebackType
 from typing import IO, Self
 
@@ -334,6 +335,25 @@ def extract_audio_mouth_envelope(
     return np.clip(smooth, 0.0, 1.0)
 
 
+def _remove_released_file(path: Path, *, timeout: float = 5.0) -> None:
+    """Borra un archivo que otro proceso acaba de soltar.
+
+    En Windows el archivo sigue «en uso» un momento después de morir ffmpeg (el sistema o el
+    antivirus lo tienen abierto), así que se reintenta en vez de dejar el MP4 a medias.
+    """
+    deadline = time.monotonic() + timeout
+    while True:
+        try:
+            path.unlink(missing_ok=True)
+            return
+        except PermissionError:
+            if time.monotonic() >= deadline:
+                return
+            time.sleep(0.05)
+        except OSError:
+            return
+
+
 class FfmpegVideoWriter:
     """Codifica frames RGB24 a MP4 H.264 conservando opcionalmente el audio original."""
 
@@ -471,16 +491,16 @@ class FfmpegVideoWriter:
         proc = self._proc
         self._proc = None
         if proc is not None:
+            # Primero matar: cerrar stdin antes haría que ffmpeg empezara a cerrar el MP4.
+            with contextlib.suppress(OSError):
+                proc.kill()
             if proc.stdin is not None:
                 with contextlib.suppress(OSError):
                     proc.stdin.close()
-            with contextlib.suppress(OSError):
-                proc.kill()
             with contextlib.suppress(Exception):
                 proc.wait(timeout=10)
         self._close_stderr()
-        with contextlib.suppress(OSError):
-            self.output_path.unlink(missing_ok=True)
+        _remove_released_file(self.output_path)
 
     def __enter__(self) -> Self:
         return self.open()
