@@ -86,6 +86,14 @@ class GlfwWindow:
             or glfw.get_key(self._window, glfw.KEY_Q) == glfw.PRESS
         )
 
+    def close_requested(self) -> bool:
+        """Solo el cierre pedido por el sistema (botón ✕ de la ventana), sin mirar teclas."""
+        return bool(glfw.window_should_close(self._window))
+
+    def cancel_close(self) -> None:
+        """Anula un cierre pedido con el botón ✕ (para preguntar antes de cerrar)."""
+        glfw.set_window_should_close(self._window, False)
+
     def calibrate_pressed(self) -> bool:
         return self.key_just_pressed(glfw.KEY_C)
 

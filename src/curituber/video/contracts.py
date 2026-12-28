@@ -6,13 +6,19 @@ sin penalizar el arranque ni el presupuesto de memoria del modo en vivo.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass, field
+import hashlib
+import json
 from pathlib import Path
 from typing import Literal, Protocol
 
 import numpy as np
 
 SwapMode = Literal["body", "head"]
+
+# Versión de la firma de las poses: subirla invalida solo `tracks/` (no las máscaras ni el fondo).
+TRACK_SIG_VERSION = 2
 
 
 @dataclass(frozen=True)
@@ -138,6 +144,89 @@ class TargetSpec:
             prompts=prompts,
             init_frame=int(raw_init) if raw_init is not None else None,  # type: ignore[arg-type]
         )
+
+
+def _short_hash(payload: object) -> str:
+    return hashlib.sha1(json.dumps(payload, sort_keys=True).encode("utf-8")).hexdigest()[:16]
+
+
+def prompts_signature(target: TargetSpec, shot: Shot) -> str:
+    """Huella estable de los clics y frame inicial de un objetivo (valida el caché de máscaras).
+
+    Vive aquí (sin ONNX) para que el proceso principal y los subprocesos calculen siempre la
+    misma firma: si divergieran, las máscaras se recalcularían en cada ejecución.
+    """
+    payload = {
+        "shot": [shot.index, shot.start_frame, shot.end_frame],
+        "init_frame": target.init_frame,
+        "prompts": [[round(p.x, 4), round(p.y, 4), bool(p.positive)] for p in target.prompts],
+    }
+    return hashlib.sha1(json.dumps(payload, sort_keys=True).encode("utf-8")).hexdigest()[:16]
+
+
+def mask_signature(prompts_sig: str, stride: int) -> str:
+    """Identidad del contenido de una máscara: clics + paso real de SAM 2.1 con que se calculó."""
+    return _short_hash(["mask", prompts_sig, int(stride)])
+
+
+def track_signature(
+    target: TargetSpec,
+    shot: Shot,
+    *,
+    mask_sig: str | None,
+    audio_lipsync: bool,
+) -> str:
+    """Firma de una pose cacheada: plano exacto, máscara usada y si lleva boca por audio."""
+    return _short_hash(
+        {
+            "v": TRACK_SIG_VERSION,
+            "shot": [shot.index, shot.start_frame, shot.end_frame],
+            "mask": mask_sig,
+            "lipsync": bool(audio_lipsync),
+        }
+    )
+
+
+def clean_bg_signature(mask_sigs: Sequence[str], inpaint_stride: int) -> str:
+    """Firma del fondo limpio de un plano: máscaras `body` borradas + paso pedido de LaMa."""
+    return _short_hash(["clean_bg", list(mask_sigs), int(inpaint_stride)])
+
+
+def occlusion_signature(entries: Sequence[tuple[int, str, str]], occlusion_stride: int) -> str:
+    """Firma de las oclusiones de un plano: `(target_id, modo, firma_máscara)` + paso pedido."""
+    return _short_hash(
+        ["occlusion", [[int(t), str(m), str(s)] for t, m, s in entries], int(occlusion_stride)]
+    )
+
+
+def clip_shots(shots: Sequence[Shot], limit: int) -> list[Shot]:
+    """Recorta la lista de planos a `[0, limit)` conservando sus índices (vista previa)."""
+    out: list[Shot] = []
+    for s in shots:
+        if s.start_frame >= limit:
+            break
+        out.append(Shot(index=s.index, start_frame=s.start_frame, end_frame=min(s.end_frame, limit)))
+    return out
+
+
+@dataclass(frozen=True)
+class ProgressEvent:
+    """Avance de una fase del pipeline de video para barras de progreso y ETA."""
+
+    phase_index: int  # 1..phase_count
+    phase_count: int
+    phase_key: str  # "scenes", "segment", "inpaint", "pose", "occlusion", "render"
+    label: str  # Texto corto para el usuario (p. ej. "Máscaras SAM 2.1")
+    done: int
+    total: int
+
+    @property
+    def fraction(self) -> float:
+        return 0.0 if self.total <= 0 else max(0.0, min(1.0, self.done / self.total))
+
+
+class VideoCancelled(RuntimeError):
+    """El usuario canceló la generación del video (Esc o Ctrl+C)."""
 
 
 @dataclass

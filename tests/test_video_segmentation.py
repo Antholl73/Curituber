@@ -14,9 +14,10 @@ from curituber.app.video_picker_model import (
     parse_cli_target_specs,
 )
 from curituber.video.contracts import PointPrompt, Shot, TargetSpec
+from curituber.video.contracts import prompts_signature as contracts_prompts_signature
 from curituber.video.io import FfmpegVideoWriter
 from curituber.video.job import VideoJob
-from curituber.video.pipeline import _prompts_sig
+from curituber.video.masks import load_mask_sequence
 from curituber.video.segmentation import (
     Sam21VideoSegmenter,
     _fill_masks_optical_flow,
@@ -143,7 +144,7 @@ def test_mask_signature_consistency_and_job_matching(tmp_path: Path) -> None:
         init_frame=4,
     )
     sig_seg = prompts_signature(tgt, shot)
-    sig_pipe = _prompts_sig(tgt, shot)
+    sig_pipe = contracts_prompts_signature(tgt, shot)
     assert sig_seg == sig_pipe
 
     job = VideoJob(tmp_path / "job")
@@ -223,8 +224,8 @@ def test_sam21_onnx_tracks_two_distinct_moving_objects_bidirectionally(tmp_path:
         out = seg.track_shot(vid, shot, targets, tmp_path / "masks", stride=2)
 
     assert set(out.keys()) == {0, 1}
-    m0 = np.load(out[0])["masks"]
-    m1 = np.load(out[1])["masks"]
+    m0 = load_mask_sequence(out[0]).to_array()  # type: ignore[union-attr]
+    m1 = load_mask_sequence(out[1]).to_array()  # type: ignore[union-attr]
     assert m0.shape == (n, h, w) and m1.shape == (n, h, w)
 
     # En todos los frames ambas máscaras existen, no se solapan y se mantienen en su lado.

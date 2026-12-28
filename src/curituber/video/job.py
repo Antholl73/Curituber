@@ -10,7 +10,16 @@ import shutil
 import numpy as np
 
 from curituber.assets.mannequin import get_cache_dir
-from curituber.video.contracts import CharacterTrack, Shot, TargetSpec, VideoMeta
+from curituber.video.contracts import (
+    CharacterTrack,
+    Shot,
+    TargetSpec,
+    VideoMeta,
+    clean_bg_signature,
+    mask_signature,
+    occlusion_signature,
+    track_signature,
+)
 
 VIDEO_PIPELINE_VERSION = "video-v8"
 _HASH_CHUNK = 256 * 1024
@@ -105,14 +114,32 @@ class VideoJob:
     def targets_path(self) -> Path:
         return self.root / "targets.json"
 
+    @property
+    def shots_params_path(self) -> Path:
+        return self.root / "shots_params.json"
+
+    def preview_job(self, limit_frames: int) -> VideoJob:
+        """Trabajo aparte para la vista previa de los primeros `limit_frames` frames.
+
+        Vive dentro del trabajo principal para que sus artefactos (planos recortados, máscaras,
+        poses) nunca pisen el caché del render completo.
+        """
+        return VideoJob(self.root / f"preview_{int(limit_frames):06d}")
+
     def track_path(self, shot_index: int, target_id: int) -> Path:
         return self.tracks_dir / f"shot_{shot_index:03d}_target_{target_id:02d}.npz"
 
     def mask_path(self, shot_index: int, target_id: int) -> Path:
         return self.masks_dir / f"shot_{shot_index:03d}_target_{target_id:02d}.npz"
 
-    def mask_matches(self, shot_index: int, target_id: int, expected_sig: str) -> bool:
-        """True si la máscara cacheada existe y corresponde a los mismos clics (`expected_sig`)."""
+    def mask_matches(
+        self, shot_index: int, target_id: int, expected_sig: str, *, stride: int = 0
+    ) -> bool:
+        """True si la máscara cacheada existe y corresponde a los mismos clics (`expected_sig`).
+
+        Con `stride > 0` (paso pedido explícitamente) exige además que se calculara con ese paso;
+        con `stride = 0` (auto) acepta la que haya, sea del paso de CPU o del de GPU.
+        """
         src = self.mask_path(shot_index, target_id)
         if not src.is_file():
             return False
@@ -120,9 +147,31 @@ class VideoJob:
             with np.load(src) as data:
                 if "prompts_sig" not in data:
                     return False
-                return str(data["prompts_sig"].item()) == expected_sig
+                if str(data["prompts_sig"].item()) != expected_sig:
+                    return False
+                if int(stride) > 0:
+                    return "stride" in data and int(data["stride"]) == int(stride)
+                return True
         except Exception:
             return False
+
+    def mask_sig(self, shot_index: int, target_id: int) -> str | None:
+        """Identidad del contenido de la máscara guardada (None si no existe).
+
+        Las máscaras antiguas sin `mask_sig` usan sus clics + `legacy` como identidad estable.
+        """
+        src = self.mask_path(shot_index, target_id)
+        if not src.is_file():
+            return None
+        try:
+            with np.load(src) as data:
+                if "mask_sig" in data:
+                    return str(data["mask_sig"].item())
+                if "prompts_sig" in data:
+                    return mask_signature(str(data["prompts_sig"].item()), -1)
+        except Exception:
+            return None
+        return None
 
     def clean_bg_path(self, shot_index: int) -> Path:
         return self.clean_bg_dir / f"shot_{shot_index:03d}.mp4"
@@ -130,24 +179,32 @@ class VideoJob:
     def clean_bg_meta_path(self, shot_index: int) -> Path:
         return self.clean_bg_dir / f"shot_{shot_index:03d}.json"
 
-    def save_clean_bg_sig(self, shot_index: int, sig: str) -> None:
+    def save_clean_bg_sig(self, shot_index: int, sig: str, *, empty: bool = False) -> None:
+        """Guarda la firma del fondo limpio; `empty=True` marca que no había nada que borrar."""
         self.ensure_dirs()
+        payload: dict[str, object] = {"sig": sig}
+        if empty:
+            payload["empty"] = True
         self.clean_bg_meta_path(shot_index).write_text(
-            json.dumps({"sig": sig}, indent=2), encoding="utf-8"
+            json.dumps(payload, indent=2), encoding="utf-8"
         )
 
     def clean_bg_matches(self, shot_index: int, expected_sig: str) -> bool:
-        """True si existe el fondo limpio del plano y coincide con las máscaras `body` actuales."""
-        if not self.clean_bg_path(shot_index).is_file():
-            return False
+        """True si el fondo limpio del plano está al día con las máscaras `body` actuales.
+
+        También es True si ya se comprobó que las máscaras estaban vacías (no hay MP4 que hacer):
+        así ese plano no se reintenta en cada ejecución.
+        """
         meta = self.clean_bg_meta_path(shot_index)
         if not meta.is_file():
             return False
         try:
             data = json.loads(meta.read_text(encoding="utf-8"))
-            return str(data.get("sig", "")) == expected_sig
         except Exception:
             return False
+        if str(data.get("sig", "")) != expected_sig:
+            return False
+        return bool(data.get("empty", False)) or self.clean_bg_path(shot_index).is_file()
 
     def occlusion_path(self, shot_index: int, target_id: int) -> Path:
         return self.depth_dir / f"shot_{shot_index:03d}_target_{target_id:02d}.npz"
@@ -190,13 +247,30 @@ class VideoJob:
             return None
         return VideoMeta.from_dict(json.loads(self.meta_path.read_text(encoding="utf-8")))
 
-    def save_shots(self, shots: list[Shot]) -> None:
+    def save_shots(self, shots: list[Shot], params: dict[str, object] | None = None) -> None:
+        """Guarda los planos y, si se pasan, los parámetros con que se detectaron."""
         self.ensure_dirs()
         payload = [s.to_dict() for s in shots]
         self.shots_path.write_text(
             json.dumps(payload, indent=2, ensure_ascii=False),
             encoding="utf-8",
         )
+        if params is not None:
+            self.shots_params_path.write_text(
+                json.dumps(params, indent=2, sort_keys=True), encoding="utf-8"
+            )
+        else:
+            self.shots_params_path.unlink(missing_ok=True)
+
+    def load_shots_params(self) -> dict[str, object] | None:
+        """Parámetros de detección de los planos guardados (None si no constan)."""
+        if not self.shots_params_path.is_file():
+            return None
+        try:
+            data = json.loads(self.shots_params_path.read_text(encoding="utf-8"))
+        except Exception:
+            return None
+        return data if isinstance(data, dict) else None
 
     def load_shots(self) -> list[Shot] | None:
         if not self.shots_path.is_file():
@@ -218,10 +292,63 @@ class VideoJob:
         raw = json.loads(self.targets_path.read_text(encoding="utf-8"))
         return [TargetSpec.from_dict(item) for item in raw]
 
-    def save_track(self, track: CharacterTrack) -> Path:
+    def track_matches(self, shot_index: int, target_id: int, expected_sig: str) -> bool:
+        """True si la pose cacheada existe y se calculó para el mismo plano/máscara/lip-sync."""
+        src = self.track_path(shot_index, target_id)
+        if not src.is_file():
+            return False
+        try:
+            with np.load(src) as data:
+                return "track_sig" in data and str(data["track_sig"].item()) == expected_sig
+        except Exception:
+            return False
+
+    # --- Firmas compartidas por el proceso principal y los subprocesos -------------------------
+
+    def masked_targets_by_shot(
+        self, shots: list[Shot], targets: list[TargetSpec]
+    ) -> dict[int, list[TargetSpec]]:
+        """Objetivos con clics y máscara ya calculada, agrupados por plano (ordenados por id)."""
+        valid = {s.index for s in shots}
+        out: dict[int, list[TargetSpec]] = {}
+        for t in targets:
+            if t.prompts and t.shot_index in valid and self.mask_path(t.shot_index, t.target_id).is_file():
+                out.setdefault(t.shot_index, []).append(t)
+        for lst in out.values():
+            lst.sort(key=lambda x: x.target_id)
+        return out
+
+    def body_targets_by_shot(
+        self, shots: list[Shot], targets: list[TargetSpec]
+    ) -> dict[int, list[TargetSpec]]:
+        """Como `masked_targets_by_shot`, pero solo modo `body` (los que se borran del fondo)."""
+        out: dict[int, list[TargetSpec]] = {}
+        for s_idx, lst in self.masked_targets_by_shot(shots, targets).items():
+            body = [t for t in lst if t.mode == "body"]
+            if body:
+                out[s_idx] = body
+        return out
+
+    def clean_bg_sig_for(self, shot_index: int, body_targets: list[TargetSpec], inpaint_stride: int) -> str:
+        sigs = [self.mask_sig(shot_index, t.target_id) or "" for t in sorted(body_targets, key=lambda x: x.target_id)]
+        return clean_bg_signature(sigs, inpaint_stride)
+
+    def occlusion_sig_for(self, shot_index: int, targets: list[TargetSpec], occlusion_stride: int) -> str:
+        entries = [
+            (t.target_id, t.mode, self.mask_sig(shot_index, t.target_id) or "")
+            for t in sorted(targets, key=lambda x: x.target_id)
+        ]
+        return occlusion_signature(entries, occlusion_stride)
+
+    def track_sig_for(self, target: TargetSpec, shot: Shot, *, audio_lipsync: bool) -> str:
+        mask_sig = self.mask_sig(shot.index, target.target_id) if target.prompts else None
+        return track_signature(target, shot, mask_sig=mask_sig, audio_lipsync=audio_lipsync)
+
+    def save_track(self, track: CharacterTrack, sig: str = "") -> Path:
         self.ensure_dirs()
         dst = self.track_path(track.shot_index, track.target_id)
         arrays: dict[str, np.ndarray] = {
+            "track_sig": np.array(sig),
             "target_id": np.int32(track.target_id),
             "shot_index": np.int32(track.shot_index),
             "start_frame": np.int32(track.start_frame),

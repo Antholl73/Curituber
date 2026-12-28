@@ -34,6 +34,7 @@ from curituber.core.topology import (
 )
 from curituber.video.contracts import CharacterTrack, Shot, TargetSpec
 from curituber.video.io import VideoFrameReader
+from curituber.video.masks import PackedMaskSequence, load_mask_sequence
 
 _IN_W, _IN_H = 192, 256
 _SIMCC_RATIO = 2.0
@@ -758,8 +759,14 @@ def extract_shot_pose_track(
     mask_npz: Path | None = None,
     audio_mouth: np.ndarray | None = None,
     prefer_gpu: bool = True,
+    session: RtmPoseSession | None = None,
 ) -> CharacterTrack:
-    """Extrae y suaviza la trayectoria 2D de un personaje durante `shot`."""
+    """Extrae y suaviza la trayectoria 2D de un personaje durante `shot`.
+
+    `session` permite reutilizar una `RtmPoseSession` ya abierta entre personajes y planos
+    (la inferencia no guarda estado, así que el resultado es idéntico); si no se pasa, se abre
+    una propia y se libera al terminar.
+    """
     n = shot.frame_count
     pose_2d = np.zeros((n, POSE_LANDMARK_COUNT, 3), dtype=np.float32)
     boxes = np.zeros((n, 4), dtype=np.float32)
@@ -770,12 +777,14 @@ def extract_shot_pose_track(
         if end > shot.start_frame:
             mouth[: end - shot.start_frame] = audio_mouth[shot.start_frame : end]
 
-    masks: np.ndarray | None = None
-    if mask_npz is not None and mask_npz.is_file():
-        with np.load(mask_npz) as data:
-            masks = np.asarray(data["masks"])
+    # Máscaras a 1 bit por píxel: se desempaqueta solo el frame que se está procesando.
+    masks: PackedMaskSequence | None = None
+    if mask_npz is not None:
+        masks = load_mask_sequence(mask_npz)
 
-    session = RtmPoseSession(model_path, prefer_gpu=prefer_gpu)
+    own_session = session is None
+    if session is None:
+        session = RtmPoseSession(model_path, prefer_gpu=prefer_gpu)
     prev_box: np.ndarray | None = None
     box_vel = np.zeros((2,), dtype=np.float32)
     prev_tilted = False
@@ -793,7 +802,7 @@ def extract_shot_pose_track(
 
                 crop_box: np.ndarray | None = None
                 frame_rgb = rgb
-                if masks is not None and local_i < masks.shape[0]:
+                if masks is not None and local_i < len(masks):
                     m = masks[local_i]
                     crop_box = _box_from_mask(m)
                     if crop_box is None:
@@ -863,8 +872,9 @@ def extract_shot_pose_track(
                         prev_box = None
                         prev_tilted = False
     finally:
-        del session
-        gc.collect()
+        if own_session:
+            del session
+            gc.collect()
 
     raw = CharacterTrack(
         target_id=target.target_id,

@@ -6,6 +6,7 @@ y el parseo de objetivos CLI sin abrir ventanas.
 
 from __future__ import annotations
 
+import copy
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -54,6 +55,9 @@ class VideoPickerModel:
         self._active_idx: dict[int, int] = {s.index: 0 for s in self.shots}
         self.shot_pos: int = 0
         self.frame_index: int = self.shots[0].start_frame
+        # Historial para «Deshacer»: cada acción que cambia la selección guarda el estado previo.
+        self._undo: list[tuple[str, dict[int, list[PickedTarget]], dict[int, int], int, int]] = []
+        self.last_notice: str = ""  # Aviso de la última acción (p. ej. clics reiniciados)
 
         if initial_targets:
             by_path = {a.glb_path.resolve(): i for i, a in enumerate(self.avatars)}
@@ -158,6 +162,33 @@ class VideoPickerModel:
     def shot_has_selection(self, shot_index: int) -> bool:
         return any(any(p.positive for p in t.prompts) for t in self._targets.get(shot_index, ()))
 
+    def targets_in_shot(self, shot_index: int) -> list[PickedTarget]:
+        """Personajes del plano en orden (su posición decide su color en pantalla)."""
+        return list(self._targets.get(shot_index, ()))
+
+    def has_selection(self) -> bool:
+        return self.summary_counts()[0] > 0
+
+    def _push_undo(self, label: str) -> None:
+        self._undo.append(
+            (label, copy.deepcopy(self._targets), dict(self._active_idx), self.shot_pos, self.frame_index)
+        )
+        del self._undo[:-100]
+
+    def undo(self) -> str | None:
+        """Deshace la última acción (clic, quitar personaje, vaciar plano, modo...).
+
+        Devuelve el nombre de lo deshecho o None si no había nada.
+        """
+        if not self._undo:
+            return None
+        label, targets, active, shot_pos, frame = self._undo.pop()
+        self._targets = targets
+        self._active_idx = active
+        self.shot_pos = max(0, min(len(self.shots) - 1, shot_pos))
+        self.frame_index = frame
+        return label
+
     def all_targets(self) -> list[PickedTarget]:
         out: list[PickedTarget] = []
         for sh in self.shots:
@@ -180,12 +211,19 @@ class VideoPickerModel:
 
     def add_point(self, x: float, y: float, *, positive: bool = True) -> PickedTarget:
         """Añade un clic positivo (+) o negativo (-) en coordenadas normalizadas `[0..1]`."""
+        self._push_undo("clic")
         tgt = self._ensure_active_target()
         cx = max(0.0, min(1.0, float(x)))
         cy = max(0.0, min(1.0, float(y)))
+        self.last_notice = ""
         # Si el usuario se movió a otro frame, fijar este como nuevo frame semilla para no mezclar
         # coordenadas de dos instantes distintos.
         if not tgt.prompts or tgt.init_frame != self.frame_index:
+            if tgt.prompts:
+                self.last_notice = (
+                    f"Personaje #{self.active_target_idx + 1}: sus clics del frame {tgt.init_frame + 1} "
+                    f"se cambiaron a este frame (Z deshace)"
+                )
             tgt.init_frame = self.frame_index
             tgt.prompts = []
         tgt.prompts.append(PointPrompt(cx, cy, positive=positive))
@@ -200,6 +238,7 @@ class VideoPickerModel:
 
     def add_target(self) -> PickedTarget:
         """Añade un nuevo personaje en el plano actual (ciclando avatar automáticamente)."""
+        self._push_undo("añadir personaje")
         tgts = self.shot_targets
         next_id = max((t.target_id for t in tgts), default=-1) + 1
         av_idx = len(tgts) % len(self.avatars)
@@ -226,23 +265,29 @@ class VideoPickerModel:
         idx = self.active_target_idx
         if idx < 0:
             return
+        self._push_undo("quitar personaje")
         tgts.pop(idx)
         self._active_idx[self.current_shot.index] = max(0, min(idx, len(tgts) - 1))
 
     def clear_shot(self) -> None:
+        if self._targets[self.current_shot.index]:
+            self._push_undo("vaciar plano")
         self._targets[self.current_shot.index] = []
         self._active_idx[self.current_shot.index] = 0
 
     def toggle_mode(self) -> None:
+        self._push_undo("cambiar modo")
         tgt = self._ensure_active_target()
         tgt.mode = "head" if tgt.mode == "body" else "body"
 
     def cycle_avatar(self) -> None:
+        self._push_undo("cambiar avatar")
         tgt = self._ensure_active_target()
         tgt.avatar_idx = (tgt.avatar_idx + 1) % len(self.avatars)
 
     def set_avatar_slot(self, slot_1based: int) -> None:
         if 1 <= slot_1based <= len(self.avatars):
+            self._push_undo("cambiar avatar")
             tgt = self._ensure_active_target()
             tgt.avatar_idx = slot_1based - 1
 

@@ -9,11 +9,12 @@ y relleno denso por flujo óptico cuando se usa `stride > 1` en CPU.
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 import gc
-import hashlib
 import json
+import os
 from pathlib import Path
+from typing import Protocol
 
 import cv2
 import numpy as np
@@ -21,11 +22,30 @@ import onnxruntime as ort
 
 from curituber.assets.models import MODEL_SPECS, SAM21_MODEL_KEYS, get_models_dir
 from curituber.avatar.onnx_runner import _select_providers
-from curituber.video.contracts import PointPrompt, Shot, TargetSpec
+from curituber.video.contracts import (
+    PointPrompt,
+    Shot,
+    TargetSpec,
+    mask_signature,
+    prompts_signature,
+)
 from curituber.video.io import VideoFrameReader
+from curituber.video.masks import PackedMaskSequence, save_mask_npz
+
+__all__ = [
+    "FrameEmbedding",
+    "Sam21VideoSegmenter",
+    "prompts_signature",
+    "resolve_sam21_paths",
+    "sam21_models_present",
+]
 
 _GPU_PROVIDERS = frozenset({"CUDAExecutionProvider", "DmlExecutionProvider", "CoreMLExecutionProvider"})
 _FLOW_MAX_W = 320
+# Bytes en RAM de un keyframe durante el seguimiento (feats0 + feats1 + feats2 en fp16; el
+# `vision_pos_embed` es igual en todos los frames y se guarda una sola vez).
+_BYTES_PER_KEYFRAME = (32 * 256 * 256 + 64 * 128 * 128 + 256 * 64 * 64) * 2
+_RAM_FRACTION_FOR_KEYFRAMES = 0.35
 
 
 @dataclass(frozen=True)
@@ -35,7 +55,7 @@ class FrameEmbedding:
     feats0: np.ndarray  # (1, 32, 256, 256)
     feats1: np.ndarray  # (1, 64, 128, 128)
     feats2: np.ndarray  # (1, 256, 64, 64)
-    feats2_no_mem: np.ndarray  # (1, 256, 64, 64)
+    feats2_no_mem: np.ndarray | None  # (1, 256, 64, 64); None si solo se usa para propagar
     vision_pos_embed: np.ndarray  # (1, 256, 64, 64)
     width: int
     height: int
@@ -50,17 +70,6 @@ class _ObjectMemory:
     cond_ptr: np.ndarray  # (4, 1, 64)
     recent_mem: list[tuple[np.ndarray, np.ndarray]] = field(default_factory=list)
     recent_ptrs: list[tuple[int, np.ndarray]] = field(default_factory=list)
-
-
-def prompts_signature(target: TargetSpec, shot: Shot) -> str:
-    """Huella estable de los clics y frame inicial de un objetivo para validar caché de máscaras."""
-    payload = {
-        "shot": [shot.index, shot.start_frame, shot.end_frame],
-        "init_frame": target.init_frame,
-        "prompts": [[round(p.x, 4), round(p.y, 4), bool(p.positive)] for p in target.prompts],
-    }
-    raw = json.dumps(payload, sort_keys=True).encode("utf-8")
-    return hashlib.sha1(raw).hexdigest()[:16]
 
 
 def resolve_sam21_paths(models_dir: Path | None = None) -> dict[str, Path]:
@@ -94,6 +103,9 @@ def _providers_with_low_vram_options(providers: list[str]) -> list[str | tuple[s
 
 
 def _open_session(model_path: Path, providers: list[str]) -> ort.InferenceSession:
+    # En CUDA, `memory_attention` avisa en cada paso de que ScatterND sin reducción solo es exacto
+    # sin índices repetidos (aquí no los hay): ese aviso sale por el registro global, no la sesión.
+    ort.set_default_logger_severity(3)
     opts = ort.SessionOptions()
     opts.log_severity_level = 3
     configured = _providers_with_low_vram_options(providers)
@@ -130,27 +142,47 @@ def _warp_mask_with_flow(mask_f: np.ndarray, flow: np.ndarray) -> np.ndarray:
     return cv2.resize(warped, (mw, mh), interpolation=cv2.INTER_LINEAR)
 
 
+class _MaskFrames(Protocol):
+    """Secuencia de máscaras indexable por frame (`np.ndarray (N, H, W)` o `PackedMaskSequence`)."""
+
+    def __len__(self) -> int: ...
+
+    def __getitem__(self, idx: int) -> np.ndarray: ...
+
+    def __setitem__(self, idx: int, value: np.ndarray) -> None: ...
+
+
 def _fill_masks_optical_flow(
     grays_small: list[np.ndarray],
-    masks: np.ndarray,
+    masks: _MaskFrames,
     scores: np.ndarray,
     keyframes: list[int],
 ) -> None:
-    """Interpola máscaras entre keyframes SAM 2.1 usando flujo óptico bidireccional (cero escalones)."""
+    """Interpola máscaras entre keyframes SAM 2.1 usando flujo óptico bidireccional (cero escalones).
+
+    Funciona frame a frame, así que acepta tanto un array `(N, H, W)` como una secuencia
+    empaquetada a 1 bit (`PackedMaskSequence`) sin desempaquetar el plano entero.
+    """
+    n = len(masks)
     if len(keyframes) < 2:
         if len(keyframes) == 1:
             k0 = keyframes[0]
-            masks[:] = masks[k0]
+            m0 = np.array(masks[k0], copy=True)
+            for i in range(n):
+                masks[i] = m0
             scores[:] = scores[k0]
         return
 
     kf = sorted(set(keyframes))
-    n = masks.shape[0]
     if kf[0] > 0:
-        masks[: kf[0]] = masks[kf[0]]
+        m_first = np.array(masks[kf[0]], copy=True)
+        for i in range(kf[0]):
+            masks[i] = m_first
         scores[: kf[0]] = scores[kf[0]]
     if kf[-1] < n - 1:
-        masks[kf[-1] + 1 :] = masks[kf[-1]]
+        m_last = np.array(masks[kf[-1]], copy=True)
+        for i in range(kf[-1] + 1, n):
+            masks[i] = m_last
         scores[kf[-1] + 1 :] = scores[kf[-1]]
 
     for a, b in zip(kf[:-1], kf[1:], strict=False):
@@ -160,7 +192,9 @@ def _fill_masks_optical_flow(
         ma = (masks[a] > 0).astype(np.float32)
         mb = (masks[b] > 0).astype(np.float32)
         if not np.any(ma) and not np.any(mb):
-            masks[a + 1 : b] = 0
+            zeros = np.zeros(ma.shape, dtype=np.uint8)
+            for f in range(a + 1, b):
+                masks[f] = zeros
             scores[a + 1 : b] = 0.0
             continue
 
@@ -191,6 +225,37 @@ def _fill_masks_optical_flow(
             blended = (1.0 - t) * fwd_list[k] + t * bwd_list[k]
             masks[f] = np.where(blended >= 0.48, 255, 0).astype(np.uint8)
             scores[f] = (1.0 - t) * sa + t * sb
+
+
+def keyframe_ram_budget() -> int:
+    """Cuántos embeddings de SAM 2.1 caben en RAM a la vez (35 % de la RAM libre, mínimo 24).
+
+    `CURITUBER_SAM_MAX_KEYFRAMES` lo fija a mano (útil en pruebas para forzar el modo por bloques).
+    """
+    env = os.environ.get("CURITUBER_SAM_MAX_KEYFRAMES", "").strip()
+    if env:
+        try:
+            return max(1, int(env))
+        except ValueError:
+            pass
+    try:
+        import psutil
+
+        avail = int(psutil.virtual_memory().available)
+    except Exception:
+        avail = 4 * 1024**3
+    return max(24, int(avail * _RAM_FRACTION_FOR_KEYFRAMES / _BYTES_PER_KEYFRAME))
+
+
+@dataclass
+class _TargetPlan:
+    """Orden de pasos de propagación de un personaje (idéntico se procese o no por bloques)."""
+
+    seed: int
+    fwd_step: dict[int, int]  # keyframe -> índice de paso hacia delante (1..)
+    fwd_total: int
+    bwd_step: dict[int, int]  # keyframe -> índice de paso hacia atrás (1..)
+    bwd_total: int
 
 
 class Sam21VideoSegmenter:
@@ -296,8 +361,14 @@ class Sam21VideoSegmenter:
     def __exit__(self, *_: object) -> None:
         self.close()
 
-    def encode_frame(self, rgb: np.ndarray, *, compact_fp16: bool = False) -> FrameEmbedding:
-        """Codifica un frame RGB `(H, W, 3)` una sola vez (reutilizable para múltiples clics/objetos)."""
+    def encode_frame(
+        self, rgb: np.ndarray, *, compact_fp16: bool = False, keep_no_mem: bool = True
+    ) -> FrameEmbedding:
+        """Codifica un frame RGB `(H, W, 3)` una sola vez (reutilizable para múltiples clics/objetos).
+
+        `keep_no_mem=False` descarta `feats2_no_mem` (solo lo usan los frames con clics) para
+        ahorrar 2 MB de RAM por keyframe durante la propagación.
+        """
         self._ensure_vision_loaded()
         assert self._vision is not None
         h, w = rgb.shape[:2]
@@ -311,7 +382,7 @@ class Sam21VideoSegmenter:
             feats0=np.asarray(f0, dtype=dt),
             feats1=np.asarray(f1, dtype=dt),
             feats2=np.asarray(f2, dtype=dt),
-            feats2_no_mem=np.asarray(f2_no_mem, dtype=dt),
+            feats2_no_mem=np.asarray(f2_no_mem, dtype=dt) if keep_no_mem else None,
             vision_pos_embed=np.asarray(vpos, dtype=dt),
             width=w,
             height=h,
@@ -368,6 +439,8 @@ class Sam21VideoSegmenter:
         if not prompts:
             return np.zeros((out_h, out_w), dtype=np.uint8), 0.0
         pts, lbs = self._prompts_to_arrays(prompts)
+        if emb.feats2_no_mem is None:
+            raise ValueError("Este embedding se codificó sin `feats2_no_mem` (keep_no_mem=False).")
         high_res, iou, _, _ = self._decode_raw(emb, emb.feats2_no_mem, pts, lbs)
         return self._high_res_to_binary(high_res, out_w, out_h), iou
 
@@ -395,6 +468,8 @@ class Sam21VideoSegmenter:
         self, emb: FrameEmbedding, prompts: tuple[PointPrompt, ...]
     ) -> tuple[np.ndarray, float, _ObjectMemory]:
         pts, lbs = self._prompts_to_arrays(prompts)
+        if emb.feats2_no_mem is None:
+            raise ValueError("El frame semilla necesita `feats2_no_mem` (keep_no_mem=True).")
         high_res, iou, obj_score, obj_ptr = self._decode_raw(emb, emb.feats2_no_mem, pts, lbs)
         cond_tokens, cond_pos = self._encode_memory(emb, high_res, obj_score, binarize=True)
         ptr_4 = obj_ptr.reshape(4, 1, 64).astype(np.float32)
@@ -511,6 +586,16 @@ class Sam21VideoSegmenter:
             return np.zeros((emb.height, emb.width), dtype=np.uint8), 0.0
         return self._high_res_to_binary(high_res, emb.width, emb.height), max(0.0, iou)
 
+    def _vision_phase(self) -> None:
+        """Deja en VRAM solo `vision_encoder` (libera decoder + memoria si estaban cargados)."""
+        self._release_memory()
+        self._ensure_vision_loaded()
+
+    def _memory_phase(self) -> None:
+        """Deja en VRAM solo decoder + memoria (libera `vision_encoder`)."""
+        self._release_vision()
+        self._ensure_memory_loaded()
+
     def track_shot(
         self,
         video_path: Path,
@@ -520,8 +605,16 @@ class Sam21VideoSegmenter:
         *,
         stride: int = 0,
         on_progress: Callable[[int, int], None] | None = None,
+        max_keyframes_in_ram: int | None = None,
     ) -> dict[int, Path]:
-        """Propaga máscaras binarias para uno o varios personajes en `shot` y las guarda en `.npz`."""
+        """Propaga máscaras binarias para uno o varios personajes en `shot` y las guarda en `.npz`.
+
+        Si todos los keyframes caben en RAM se codifican de una pasada (como siempre). Si no
+        (planos largos, sobre todo con `stride=1` en GPU), recorre el plano por bloques de
+        `max_keyframes_in_ram`: codificar bloque -> propagar bloque. Cada personaje hace
+        exactamente los mismos pasos en el mismo orden, así que las máscaras salen idénticas y
+        el pico de RAM queda acotado (~8 MB por keyframe del bloque).
+        """
         active = [t for t in targets if t.prompts]
         if not active or shot.frame_count <= 0:
             return {}
@@ -540,19 +633,113 @@ class Sam21VideoSegmenter:
             init_by_tid[tgt.target_id] = loc
             keyframe_set.add(loc)
         keyframes = sorted(keyframe_set)
+        kf_lookup = set(keyframes)
+        seeds = set(init_by_tid.values())
+        min_seed, max_seed = min(seeds), max(seeds)
 
-        # Fase 1: liberar memoria temporal y cargar SOLO `vision_encoder` para codificar keyframes
-        # en fp16 compacto (mantiene el pico de VRAM <= 1.8 GB en GPUs de 4 GB).
-        self._release_memory()
-        self._ensure_vision_loaded()
+        plans: dict[int, _TargetPlan] = {}
+        for tgt in active:
+            seed = init_by_tid[tgt.target_id]
+            fwd = [k for k in keyframes if k > seed]
+            bwd = [k for k in reversed(keyframes) if k < seed]
+            plans[tgt.target_id] = _TargetPlan(
+                seed=seed,
+                fwd_step={k: i for i, k in enumerate(fwd, start=1)},
+                fwd_total=len(fwd) + 1,
+                bwd_step={k: i for i, k in enumerate(bwd, start=1)},
+                bwd_total=len(bwd) + 1,
+            )
 
-        embeddings: dict[int, FrameEmbedding] = {}
+        budget = max(1, int(max_keyframes_in_ram) if max_keyframes_in_ram else keyframe_ram_budget())
+        single_pass = len(keyframes) <= budget
+        # En modo por bloques: la pasada hacia delante solo necesita keyframes >= primera semilla
+        # y la pasada hacia atrás (descendente) los < última semilla.
+        bwd_needed_desc = [k for k in reversed(keyframes) if k < max_seed]
+        n_encodes = (
+            len(keyframes)
+            if single_pass
+            else sum(1 for k in keyframes if k >= min_seed) + len(bwd_needed_desc)
+        )
+        total_work = n_encodes + len(keyframes) * len(active)
+        work = [0]
+
+        def _tick() -> None:
+            work[0] += 1
+            if on_progress is not None:
+                on_progress(work[0], total_work)
+
+        masks: dict[int, PackedMaskSequence] = {}
+        scores: dict[int, np.ndarray] = {}
+        fwd_mem: dict[int, _ObjectMemory] = {}
+        bwd_mem: dict[int, _ObjectMemory] = {}
+        shared_vpos: list[np.ndarray] = []
+        store: dict[int, FrameEmbedding] = {}
+
+        def _encode_into(local_i: int, rgb: np.ndarray) -> None:
+            self._vision_phase()
+            emb = self.encode_frame(rgb, compact_fp16=True, keep_no_mem=local_i in seeds)
+            # El `vision_pos_embed` es igual en todos los frames: compartir un único array.
+            if not shared_vpos:
+                shared_vpos.append(emb.vision_pos_embed)
+            elif np.array_equal(emb.vision_pos_embed, shared_vpos[0]):
+                emb = replace(emb, vision_pos_embed=shared_vpos[0])
+            store[local_i] = emb
+            _tick()
+
+        def _run_forward() -> None:
+            """Semillas + pasos hacia delante de todos los personajes sobre `store` (ascendente)."""
+            if not store:
+                return
+            self._memory_phase()
+            order = sorted(store)
+            for tgt in active:
+                tid = tgt.target_id
+                plan = plans[tid]
+                for k in order:
+                    if k < plan.seed:
+                        continue
+                    emb = store[k]
+                    if k == plan.seed:
+                        m, sc, mem = self._init_memory(emb, tgt.prompts)
+                        masks[tid][k] = m
+                        scores[tid][k] = sc
+                        fwd_mem[tid] = mem
+                    elif tid in fwd_mem:
+                        m, sc = self._step_memory(emb, fwd_mem[tid], plan.fwd_step[k], plan.fwd_total)
+                        masks[tid][k] = m
+                        scores[tid][k] = sc
+                    _tick()
+
+        def _run_backward() -> None:
+            """Pasos hacia atrás desde la semilla con copia limpia de su memoria (descendente)."""
+            if not store:
+                return
+            self._memory_phase()
+            order = sorted(store, reverse=True)
+            for tgt in active:
+                tid = tgt.target_id
+                plan = plans[tid]
+                for k in order:
+                    if k >= plan.seed:
+                        continue
+                    if tid in fwd_mem:
+                        if tid not in bwd_mem:
+                            src = fwd_mem[tid]
+                            bwd_mem[tid] = _ObjectMemory(
+                                cond_tokens=src.cond_tokens,
+                                cond_pos=src.cond_pos,
+                                cond_ptr=src.cond_ptr,
+                            )
+                        m, sc = self._step_memory(
+                            store[k], bwd_mem[tid], plan.bwd_step[k], plan.bwd_total
+                        )
+                        masks[tid][k] = m
+                        scores[tid][k] = sc
+                    _tick()
+
+        # Fase 1: decodificar el plano una vez; codificar keyframes (en bloques si no caben).
         grays_small: list[np.ndarray] = []
         width, height = 0, 0
-        kf_lookup = set(keyframes)
-        total_work = len(keyframes) * (1 + len(active))
-        done_work = 0
-
         with VideoFrameReader(video_path) as reader:
             for frame_idx, rgb in reader.iter_rgb(shot.start_frame, shot.end_frame):
                 local_i = frame_idx - shot.start_frame
@@ -560,6 +747,9 @@ class Sam21VideoSegmenter:
                     continue
                 if width == 0:
                     height, width = rgb.shape[:2]
+                    for tgt in active:
+                        masks[tgt.target_id] = PackedMaskSequence(n, height, width)
+                        scores[tgt.target_id] = np.zeros((n,), dtype=np.float32)
                 if eff_stride > 1:
                     flow_w = min(width, _FLOW_MAX_W)
                     flow_h = max(16, int(round(height * (flow_w / max(1, width)))))
@@ -568,72 +758,57 @@ class Sam21VideoSegmenter:
                         cv2.COLOR_RGB2GRAY,
                     )
                     grays_small.append(gray)
-                if local_i in kf_lookup:
-                    embeddings[local_i] = self.encode_frame(rgb, compact_fp16=True)
-                    done_work += 1
-                    if on_progress is not None:
-                        on_progress(done_work, total_work)
+                if local_i not in kf_lookup:
+                    continue
+                if single_pass:
+                    _encode_into(local_i, rgb)
+                elif local_i >= min_seed:
+                    _encode_into(local_i, rgb)
+                    if len(store) >= budget:
+                        _run_forward()
+                        store.clear()
 
         if width == 0 or height == 0:
             return {}
 
-        # Fase 2: descargar `vision_encoder` de VRAM antes de cargar `memory_attention` + decoder.
-        self._release_vision()
-        self._ensure_memory_loaded()
+        # Fase 2: propagar memoria temporal (vision_encoder fuera de VRAM).
+        if single_pass:
+            _run_forward()
+            _run_backward()
+            store.clear()
+        else:
+            _run_forward()
+            store.clear()
+            # Pasada hacia atrás por bloques descendentes: se vuelve a decodificar desde el inicio
+            # del plano (mismo punto de entrada que la primera pasada, sin saltos intermedios).
+            for b0 in range(0, len(bwd_needed_desc), budget):
+                block = bwd_needed_desc[b0 : b0 + budget]
+                block_set = set(block)
+                hi = max(block)
+                with VideoFrameReader(video_path) as reader:
+                    for frame_idx, rgb in reader.iter_rgb(shot.start_frame, shot.start_frame + hi + 1):
+                        local_i = frame_idx - shot.start_frame
+                        if local_i in block_set:
+                            _encode_into(local_i, rgb)
+                _run_backward()
+                store.clear()
 
+        # Fase 3: interpolar frames intermedios con flujo óptico y guardar (1 bit por píxel).
         results: dict[int, Path] = {}
         for tgt in active:
-            masks = np.zeros((n, height, width), dtype=np.uint8)
-            scores = np.zeros((n,), dtype=np.float32)
-            seed_i = init_by_tid[tgt.target_id]
-            seed_emb = embeddings[seed_i]
-
-            # 1. Semilla en `seed_i` (clics del usuario).
-            seed_mask, seed_score, fwd_mem = self._init_memory(seed_emb, tgt.prompts)
-            masks[seed_i] = seed_mask
-            scores[seed_i] = seed_score
-            done_work += 1
-            if on_progress is not None:
-                on_progress(done_work, total_work)
-
-            # 2. Propagación hacia delante (`seed_i -> fin`).
-            fwd_kfs = [k for k in keyframes if k > seed_i]
-            for step_idx, k in enumerate(fwd_kfs, start=1):
-                m, sc = self._step_memory(embeddings[k], fwd_mem, step_idx, len(fwd_kfs) + 1)
-                masks[k] = m
-                scores[k] = sc
-                done_work += 1
-                if on_progress is not None:
-                    on_progress(done_work, total_work)
-
-            # 3. Propagación hacia atrás (`seed_i -> inicio`) con copia limpia de memoria semilla.
-            bwd_kfs = [k for k in reversed(keyframes) if k < seed_i]
-            if bwd_kfs:
-                bwd_mem = _ObjectMemory(
-                    cond_tokens=fwd_mem.cond_tokens,
-                    cond_pos=fwd_mem.cond_pos,
-                    cond_ptr=fwd_mem.cond_ptr,
-                )
-                for step_idx, k in enumerate(bwd_kfs, start=1):
-                    m, sc = self._step_memory(embeddings[k], bwd_mem, step_idx, len(bwd_kfs) + 1)
-                    masks[k] = m
-                    scores[k] = sc
-                    done_work += 1
-                    if on_progress is not None:
-                        on_progress(done_work, total_work)
-
-            # 4. Si se usó `stride > 1`, interpolar frames intermedios con flujo óptico bidireccional.
+            tid = tgt.target_id
             if eff_stride > 1 and len(grays_small) == n:
-                _fill_masks_optical_flow(grays_small, masks, scores, keyframes)
-
-            dst = out_dir / f"shot_{shot.index:03d}_target_{tgt.target_id:02d}.npz"
-            np.savez_compressed(
+                _fill_masks_optical_flow(grays_small, masks[tid], scores[tid], keyframes)
+            psig = prompts_signature(tgt, shot)
+            dst = out_dir / f"shot_{shot.index:03d}_target_{tid:02d}.npz"
+            save_mask_npz(
                 dst,
-                masks=masks,
-                scores=scores,
-                init_frame=np.int32(shot.start_frame + seed_i),
-                prompts_sig=np.array(prompts_signature(tgt, shot)),
+                masks[tid],
+                scores=scores[tid],
+                init_frame=np.int32(shot.start_frame + init_by_tid[tid]),
+                prompts_sig=np.array(psig),
+                stride=np.int32(eff_stride),
+                mask_sig=np.array(mask_signature(psig, eff_stride)),
             )
-            results[tgt.target_id] = dst
-
+            results[tid] = dst
         return results

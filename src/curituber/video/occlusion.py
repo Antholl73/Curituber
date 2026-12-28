@@ -12,6 +12,7 @@ from curituber.core.topology import LEFT_ANKLE, RIGHT_ANKLE
 from curituber.video.contracts import CharacterTrack, Shot, TargetSpec
 from curituber.video.depth import DepthV2Session
 from curituber.video.io import VideoFrameReader
+from curituber.video.masks import load_mask_sequence
 
 _MAX_OCC_DIM = 480
 _ANKLE_CONF_MIN = 0.35
@@ -165,42 +166,48 @@ def compute_shot_occlusions(
     input_size: int = 308,
     prefer_gpu: bool = True,
     on_progress: Callable[[int, int], None] | None = None,
+    session: DepthV2Session | None = None,
 ) -> dict[int, Path]:
-    """Genera y guarda máscaras suaves de oclusión de primer plano para los objetivos del plano."""
+    """Genera y guarda máscaras suaves de oclusión de primer plano para los objetivos del plano.
+
+    `session` reutiliza una `DepthV2Session` abierta entre planos (no se cierra al terminar).
+    """
     n = shot.frame_count
     active = [t for t in targets if t.target_id in mask_paths_by_id and mask_paths_by_id[t.target_id].is_file()]
     if n <= 0 or not active or not depth_model_path.is_file():
         return {}
 
-    # Determinar resolución compacta de trabajo desde la primera máscara SAM 2.1.
-    raw_masks: dict[int, np.ndarray] = {}
+    # Determinar resolución compacta de trabajo desde la primera máscara SAM 2.1 y escalar cada
+    # personaje a `(n, dh, dw)` booleano. Las máscaras completas se leen empaquetadas a 1 bit y
+    # se desempaquetan frame a frame (un personaje cada vez), sin cargar varios GB de golpe.
+    small_masks: dict[int, np.ndarray] = {}
     src_h = src_w = 0
+    dh = dw = 0
     for tgt in active:
-        with np.load(mask_paths_by_id[tgt.target_id]) as data:
-            m = np.asarray(data["masks"], dtype=np.uint8)
-        raw_masks[tgt.target_id] = m
-        if src_h == 0 and m.ndim == 3:
-            src_h, src_w = int(m.shape[1]), int(m.shape[2])
+        m = load_mask_sequence(mask_paths_by_id[tgt.target_id])
+        if m is None:
+            continue
+        if src_h == 0:
+            src_h, src_w = m.height, m.width
+            if src_h <= 0 or src_w <= 0:
+                return {}
+            scale = min(1.0, float(_MAX_OCC_DIM) / float(max(src_h, src_w)))
+            dw = max(32, int(round(src_w * scale)))
+            dh = max(32, int(round(src_h * scale)))
+        arr = np.zeros((n, dh, dw), dtype=np.bool_)
+        lim = min(n, len(m))
+        for i in range(lim):
+            mi = m[i]
+            if mi.shape != (dh, dw):
+                arr[i] = cv2.resize(mi, (dw, dh), interpolation=cv2.INTER_NEAREST) > 127
+            else:
+                arr[i] = mi > 127
+        small_masks[tgt.target_id] = arr
+        del m
 
     if src_h <= 0 or src_w <= 0:
         return {}
-
-    scale = min(1.0, float(_MAX_OCC_DIM) / float(max(src_h, src_w)))
-    dw = max(32, int(round(src_w * scale)))
-    dh = max(32, int(round(src_h * scale)))
-
-    # Escalar máscaras booleanas a `(n, dh, dw)` para procesamiento rápido y bordes exactos por frame.
-    small_masks: dict[int, np.ndarray] = {}
-    for tid, m in raw_masks.items():
-        arr = np.zeros((n, dh, dw), dtype=np.bool_)
-        lim = min(n, int(m.shape[0]))
-        for i in range(lim):
-            if (src_h, src_w) != (dh, dw):
-                arr[i] = cv2.resize(m[i], (dw, dh), interpolation=cv2.INTER_NEAREST) > 127
-            else:
-                arr[i] = m[i] > 127
-        small_masks[tid] = arr
-    raw_masks.clear()
+    active = [t for t in active if t.target_id in small_masks]
 
     body_ids = [t.target_id for t in active if t.mode == "body"]
     feet_flags = {t.target_id: _feet_visible_flags(tracks_by_id.get(t.target_id), n) for t in active}
@@ -235,7 +242,9 @@ def compute_shot_occlusions(
             depth_out[tid][loc] = t_depth
             depth_valid[tid][loc] = True
 
-    session = DepthV2Session(depth_model_path, prefer_gpu=prefer_gpu)
+    own_session = session is None
+    if session is None:
+        session = DepthV2Session(depth_model_path, prefer_gpu=prefer_gpu)
     try:
         eff_stride = int(stride) if int(stride) > 0 else (2 if session.is_using_gpu else 4)
         kf_set = set(range(0, n, eff_stride)) | {n - 1}
@@ -264,7 +273,8 @@ def compute_shot_occlusions(
                 if on_progress is not None:
                     on_progress(loc + 1, n)
     finally:
-        session.close()
+        if own_session:
+            session.close()
 
     out_dir.mkdir(parents=True, exist_ok=True)
     saved: dict[int, Path] = {}
