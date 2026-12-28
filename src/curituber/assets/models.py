@@ -97,7 +97,106 @@ MODEL_SPECS: dict[str, ModelSpec] = {
         archive_member="end2end.onnx",
         sha256="12e1b9fcbcd867c3fb6d8f4d509cf1d8c5373df5e529676e32f6dd888758316c",
     ),
+    "sam21_vision": ModelSpec(
+        key="sam21_vision",
+        filename="sam21_tiny/vision_encoder.onnx",
+        url=(
+            "https://huggingface.co/square-zero-labs/"
+            "sam2.1-tiny-video-onnx/resolve/main/onnx/vision_encoder.onnx"
+        ),
+        group="video",
+        description="SAM 2.1 Hiera-Tiny Vision Encoder ONNX (segmentación de video)",
+    ),
+    "sam21_decoder": ModelSpec(
+        key="sam21_decoder",
+        filename="sam21_tiny/mask_decoder.onnx",
+        url=(
+            "https://huggingface.co/square-zero-labs/"
+            "sam2.1-tiny-video-onnx/resolve/main/onnx/mask_decoder.onnx"
+        ),
+        group="video",
+        description="SAM 2.1 Hiera-Tiny Mask Decoder ONNX (clics y máscaras)",
+    ),
+    "sam21_mem_enc": ModelSpec(
+        key="sam21_mem_enc",
+        filename="sam21_tiny/memory_encoder.onnx",
+        url=(
+            "https://huggingface.co/square-zero-labs/"
+            "sam2.1-tiny-video-onnx/resolve/main/onnx/memory_encoder.onnx"
+        ),
+        group="video",
+        description="SAM 2.1 Hiera-Tiny Memory Encoder ONNX (memoria temporal)",
+    ),
+    "sam21_mem_attn": ModelSpec(
+        key="sam21_mem_attn",
+        filename="sam21_tiny/memory_attention.onnx",
+        url=(
+            "https://huggingface.co/square-zero-labs/"
+            "sam2.1-tiny-video-onnx/resolve/main/onnx/memory_attention.onnx"
+        ),
+        group="video",
+        description="SAM 2.1 Hiera-Tiny Memory Attention ONNX (seguimiento en video)",
+    ),
+    "sam21_ptr_tpos": ModelSpec(
+        key="sam21_ptr_tpos",
+        filename="sam21_tiny/pointer_tpos.onnx",
+        url=(
+            "https://huggingface.co/square-zero-labs/"
+            "sam2.1-tiny-video-onnx/resolve/main/onnx/pointer_tpos.onnx"
+        ),
+        group="video",
+        description="SAM 2.1 Hiera-Tiny Pointer Temporal Pos ONNX",
+    ),
+    "sam21_const": ModelSpec(
+        key="sam21_const",
+        filename="sam21_tiny/constants.json",
+        url=(
+            "https://huggingface.co/square-zero-labs/"
+            "sam2.1-tiny-video-onnx/resolve/main/constants.json"
+        ),
+        group="video",
+        description="SAM 2.1 Hiera-Tiny constantes temporales de memoria",
+    ),
+    "lama": ModelSpec(
+        key="lama",
+        filename="lama_fp32.onnx",
+        url="https://huggingface.co/Carve/LaMa-ONNX/resolve/main/lama_fp32.onnx",
+        group="video",
+        description="LaMa Inpainting FP32 ONNX (borrado de personaje manteniendo el fondo)",
+    ),
 }
+
+SAM21_MODEL_KEYS: tuple[str, ...] = (
+    "sam21_vision",
+    "sam21_decoder",
+    "sam21_mem_enc",
+    "sam21_mem_attn",
+    "sam21_ptr_tpos",
+    "sam21_const",
+)
+
+VIDEO_MODEL_KEYS: tuple[str, ...] = (*SAM21_MODEL_KEYS, "lama")
+
+
+def keys_for_group(group: str) -> list[str]:
+    """Devuelve las claves de `MODEL_SPECS` pertenecientes a un grupo (`tracking`, `oneshot`, `video`)."""
+    return [k for k, spec in MODEL_SPECS.items() if spec.group == group]
+
+
+def missing_model_keys(
+    keys: list[str] | tuple[str, ...] | None = None,
+    models_dir: Path | None = None,
+) -> list[str]:
+    """Devuelve las claves solicitadas cuyo archivo aún no existe (o está vacío) en `models/`."""
+    target_dir = get_models_dir(models_dir)
+    selected = list(MODEL_SPECS.keys()) if keys is None else list(keys)
+    missing: list[str] = []
+    for key in selected:
+        spec = MODEL_SPECS[key]
+        path = target_dir / spec.filename
+        if not path.is_file() or path.stat().st_size == 0:
+            missing.append(key)
+    return missing
 
 
 def get_models_dir(models_dir: Path | None = None) -> Path:
