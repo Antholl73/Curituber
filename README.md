@@ -13,6 +13,7 @@
 ## Qué hace
 
 - **Imagen → Avatar 3D (_One-Shot_):** convierte una foto frontal o una hoja de 4 vistas en un `.glb` riggeado y cacheado. Los modelos pesados corren una sola vez y se liberan antes de pasar a vivo.
+- **Reemplazar personajes en video (_Modo Curis_):** sustituye una o varias personas/personajes en clips de video (personas reales, anime o videojuegos) con selector visual multi-personaje, borrado limpio del fondo manteniendo sombras y oclusiones de primer plano.
 - **Tracking ligero en tiempo real:** cuerpo completo 360° o modo streamer (`stream` / `upper`), manos y dedos individuales, parpadeo y boca sincronizada con cámara + micrófono.
 - **Cambio de avatar en vivo:** alterna entre tus modelos en caché (`1`–`9`, `0`, `N`/`P` o `curituber switch`) sin cerrar la cámara ni OBS, descargando el anterior para ahorrar RAM.
 - **Listo para OBS, Discord, Meet y Zoom:** salida por **cámara virtual** (incluso con `--headless`) o ventana con **fondo transparente real** / chroma verde.
@@ -38,12 +39,12 @@ irm https://raw.githubusercontent.com/Antholl73/Curituber/main/scripts/install.p
 curl -fsSL https://raw.githubusercontent.com/Antholl73/Curituber/main/scripts/install.sh | bash
 ```
 
-En **Linux**, instala antes PortAudio y OpenGL/GLES si no los tienes:
+En **Linux**, instala antes PortAudio y OpenGL/GLES si no los tienes (y `ffmpeg` si usarás edición de video):
 
 ```bash
-sudo pacman -S --needed portaudio mesa                                      # Arch / CachyOS
-sudo apt install libportaudio2 libgl1 libegl1 libgles2 libglib2.0-0         # Ubuntu / Debian
-sudo dnf install portaudio mesa-libGL mesa-libEGL mesa-libGLES              # Fedora
+sudo pacman -S --needed portaudio mesa ffmpeg                                # Arch / CachyOS
+sudo apt install libportaudio2 libgl1 libegl1 libgles2 libglib2.0-0 ffmpeg  # Ubuntu / Debian
+sudo dnf install portaudio mesa-libGL mesa-libEGL mesa-libGLES ffmpeg       # Fedora
 ```
 
 <details>
@@ -51,7 +52,8 @@ sudo dnf install portaudio mesa-libGL mesa-libEGL mesa-libGLES              # Fe
 
 ### Requisitos mínimos
 
-- **Python 3.12** (lo instala `uv` automáticamente), **OpenGL 3.3**, **webcam** y ~1.5 GB libres (entorno + modelos IA que se descargan la primera vez).
+- **Python 3.12** (lo instala `uv` automáticamente), **OpenGL 3.3**, **webcam** y ~2 GB libres (entorno + modelos IA que se descargan la primera vez).
+- **`ffmpeg`** (opcional, necesario solo para *Reemplazar en video*): en Windows `winget install --id Gyan.FFmpeg -e`, en macOS `brew install ffmpeg`, o el paquete `ffmpeg` en Linux.
 - **Windows:** 64 bits y [Visual C++ Redistributable x64](https://aka.ms/vs/17/release/vc_redist.x64.exe) (`install.ps1` lo instala solo si falta).
 - **macOS:** Apple Silicon (M1+) y macOS 15+. Da permiso de cámara/micrófono a tu terminal en _Ajustes del Sistema → Privacidad y seguridad_.
 
@@ -64,9 +66,9 @@ uv sync
 ./scripts/menu.sh   # Linux / macOS  |  scripts\menu.bat en Windows
 ```
 
-### Usar GPU NVIDIA al importar (opcional)
+### Usar GPU NVIDIA al importar y procesar video (opcional)
 
-El modo en vivo corre siempre en CPU (MediaPipe) + OpenGL. La GPU NVIDIA solo acelera la importación inicial de imágenes y requiere driver **R580+** (CUDA 13 + cuDNN 9):
+El modo en vivo corre en CPU (MediaPipe) + OpenGL. La GPU NVIDIA acelera la importación inicial de imágenes y el reemplazo en video (SAM 2.1 + LaMa + RTMPose + Depth V2), y requiere driver **R580+** (CUDA 13 + cuDNN 9):
 
 ```bash
 # Opción A: instala CUDA 13 + cuDNN 9 dentro de .venv desde pip
@@ -76,7 +78,7 @@ uv sync --no-group cpu --extra cuda     # o ./scripts/install.sh --cuda  |  .\sc
 uv sync --no-group cpu --extra gpu
 ```
 
-Para forzar solo CPU en cualquier momento: `--cpu-only` o menú `[5] → GPU al importar`.
+Para forzar solo CPU en cualquier momento: `--cpu-only` o menú `[6] → GPU`.
 
 </details>
 
@@ -90,9 +92,10 @@ Abre el menú desde el acceso directo del Escritorio, `./scripts/menu.sh`, `scri
 | :----------------------------------------------------: | :-----------------------------------------------------------------------: |
 | ![Menú interactivo de Curituber](docs/images/menu.png) | ![Pantalla de importación con vista previa](docs/images/image_import.png) |
 
-1. **Importa tu personaje (`[3]`):** pega o escribe la ruta de tu imagen PNG/JPG/WEBP (si necesitas crear una hoja de 4 vistas, copia un prompt desde **`[4]`**).
+1. **Importa tu personaje (`[4]`):** pega o escribe la ruta de tu imagen PNG/JPG/WEBP (si necesitas crear una hoja de 4 vistas, copia un prompt desde **`[5]`**).
 2. **Inicia en vivo (`[1]`):** pulsa **`C`** mirando al frente para calibrar tu postura neutra.
-3. **Ajusta si hace falta (`[2] → Editar puntos`):** corrige articulaciones, dedos, ojos o boca en el editor visual (tecla **`M`** para cambiar de modo):
+3. **Reemplaza en video (`[2]`):** elige un clip, marca uno o varios personajes en el selector visual (cuerpo o solo cabeza) y exporta el MP4 con audio.
+4. **Ajusta si hace falta (`[3] → Editar puntos`):** corrige articulaciones, dedos, ojos o boca en el editor visual (tecla **`M`** para cambiar de modo):
 
 |                                     Cuerpo                                     |                              Cara (ojos y boca)                              |
 | :----------------------------------------------------------------------------: | :--------------------------------------------------------------------------: |
@@ -127,7 +130,7 @@ curituber switch 2      # Slot 2 en caché (o 0 / next / prev / nombre)
 
 ## OBS, Discord, Meet y Zoom
 
-Consulta los pasos exactos para tu sistema dentro del menú **`[6] Guía OBS y Cámara Virtual`** o con `curituber stream-setup`.
+Consulta los pasos exactos para tu sistema dentro del menú **`[7] OBS y Cámara Virtual`** o con `curituber stream-setup`.
 
 <details>
 <summary><strong>Configuración rápida por sistema operativo</strong></summary>
@@ -137,8 +140,8 @@ Consulta los pasos exactos para tu sistema dentro del menú **`[6] Guía OBS y C
      ```bash
      sudo modprobe v4l2loopback devices=1 video_nr=10 card_label="Curituber" exclusive_caps=1 max_buffers=2
      ```
-  2. Activa **Cámara virtual** en el menú `[5]` y elige **"Curituber"** en Discord, Meet, Zoom u OBS.
-  3. Para **fondo transparente real en OBS**, usa `Fondo ventana = transparent`, `Sin bordes = sí` y captura la ventana `Curituber` (PipeWire en Wayland / XComposite en X11). En **Niri / Hyprland**, copia la regla lista desde el menú `[6]`.
+  2. Activa **Cámara virtual** en el menú `[6]` y elige **"Curituber"** en Discord, Meet, Zoom u OBS.
+  3. Para **fondo transparente real en OBS**, usa `Fondo ventana = transparent`, `Sin bordes = sí` y captura la ventana `Curituber` (PipeWire en Wayland / XComposite en X11). En **Niri / Hyprland**, copia la regla lista desde el menú `[7]`.
 - **Windows / macOS:**
   1. Instala **[OBS Studio](https://obsproject.com/)** (incluye _OBS Virtual Camera_) y activa **Cámara virtual** en Curituber.
   2. Para **fondo transparente en OBS**, activa `transparent` + `Sin bordes` y captura la ventana `Curituber` (en Windows marca _Permitir transparencia_).
@@ -153,6 +156,7 @@ Consulta los pasos exactos para tu sistema dentro del menú **`[6] Guía OBS y C
 curituber import-avatar personaje.png --edit-points                   # Importar y ajustar puntos
 curituber avatar --image personaje.png --framing stream --borderless  # Modo streamer para OBS
 curituber avatar --image personaje.png --headless --virtual-cam       # Cámara virtual sin ventana
+curituber swap-video clip.mp4 --select -o salida.mp4                  # Reemplazar personaje en video
 curituber download-models                                             # Descargar modelos IA (models/)
 ```
 
@@ -160,7 +164,7 @@ curituber download-models                                             # Descarga
 <summary><strong>Problemas frecuentes y desarrollo</strong></summary>
 
 - **Error técnico en el menú:** la pantalla de error explica la causa y permite copiar el reporte completo para consultarlo con una IA (también se guarda en `cache/logs/ultimo_error.txt`; en CLI añade `--debug`).
-- **`No se pudo abrir la cámara`:** cierra otras apps que usen la webcam o elige otra en menú `[5] → Cámara (device)` / `--device 1`. En Linux verifica pertenecer al grupo `video`; en Windows/macOS revisa permisos de cámara.
+- **`No se pudo abrir la cámara`:** cierra otras apps que usen la webcam o elige otra en menú `[6] → Cámara (device)` / `--device 1`. En Linux verifica pertenecer al grupo `video`; en Windows/macOS revisa permisos de cámara.
 - **`PortAudio` o `libGLESv2.so.2` no encontrada (Linux):** instala el comando de tu distribución en la sección de [Instalación rápida](#linux--macos-apple-silicon).
 - **Modelos y caché:** los modelos IA se guardan en `models/` (`CURITUBER_MODELS_DIR`) y los avatares `.glb` en `cache/avatars/` (`CURITUBER_CACHE_DIR`).
 - **Pruebas y estilo (desarrollo):**

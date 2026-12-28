@@ -31,11 +31,18 @@ jobs:
         run: |
           powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\install.ps1
 
+      - name: Instalar ffmpeg si falta en Windows
+        shell: powershell
+        run: |
+          if (-not (Get-Command ffmpeg -ErrorAction SilentlyContinue)) {
+            choco install ffmpeg -y --no-progress
+          }
+
       - name: Cachear modelos de IA
         uses: actions/cache@v5
         with:
           path: models
-          key: curituber-models-v1
+          key: curituber-models-v2
 
       - name: Descargar modelos de IA y verificar CLI
         shell: powershell
@@ -60,7 +67,7 @@ jobs:
       - name: Instalar bibliotecas del sistema y audio dummy para CI
         run: |
           sudo apt-get update
-          sudo apt-get install -y libportaudio2 libgl1 libegl1 libgles2 libglib2.0-0 pulseaudio
+          sudo apt-get install -y libportaudio2 libgl1 libegl1 libgles2 libglib2.0-0 pulseaudio ffmpeg
           pulseaudio --start --exit-idle-time=-1 || true
 
       - name: Ejecutar instalador de Linux
@@ -71,7 +78,7 @@ jobs:
         uses: actions/cache@v5
         with:
           path: models
-          key: curituber-models-v1
+          key: curituber-models-v2
 
       - name: Descargar modelos de IA y verificar pruebas unitarias
         run: |
@@ -91,11 +98,15 @@ jobs:
         run: |
           ./scripts/install.sh --cpu --no-bin
 
+      - name: Instalar ffmpeg si falta en macOS
+        run: |
+          command -v ffmpeg >/dev/null 2>&1 || brew install ffmpeg
+
       - name: Cachear modelos de IA
         uses: actions/cache@v5
         with:
           path: models
-          key: curituber-models-v1
+          key: curituber-models-v2
 
       - name: Descargar modelos de IA y verificar pruebas unitarias
         run: |

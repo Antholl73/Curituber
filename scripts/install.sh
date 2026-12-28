@@ -46,6 +46,9 @@ check_platform() {
     echo "[ERROR] En macOS, Curituber requiere Apple Silicon (M1 o posterior)." >&2
     exit 1
   fi
+  if [[ "$os" == "Darwin" ]] && ! command -v ffmpeg >/dev/null 2>&1; then
+    warn "Falta 'ffmpeg' (opcional, necesario para exportar video MP4): brew install ffmpeg"
+  fi
   if [[ "$os" == "Linux" ]]; then
     check_linux_libs
   fi
@@ -71,15 +74,18 @@ check_linux_libs() {
   has_shared_lib "libGLESv2.so.2" || missing+=("libGLESv2")
   if [[ ${#missing[@]} -eq 0 ]]; then
     ok "Bibliotecas del sistema detectadas (PortAudio, OpenGL y GLESv2)."
-    return
+  else
+    warn "Faltan bibliotecas del sistema: ${missing[*]}"
+    if command -v pacman >/dev/null 2>&1; then
+      echo "  Instálalas con: sudo pacman -S --needed portaudio mesa"
+    elif command -v apt-get >/dev/null 2>&1; then
+      echo "  Instálalas con: sudo apt install -y libportaudio2 libgl1 libegl1 libgles2 libglib2.0-0"
+    elif command -v dnf >/dev/null 2>&1; then
+      echo "  Instálalas con: sudo dnf install -y portaudio mesa-libGL mesa-libEGL mesa-libGLES"
+    fi
   fi
-  warn "Faltan bibliotecas del sistema: ${missing[*]}"
-  if command -v pacman >/dev/null 2>&1; then
-    echo "  Instálalas con: sudo pacman -S --needed portaudio mesa"
-  elif command -v apt-get >/dev/null 2>&1; then
-    echo "  Instálalas con: sudo apt install -y libportaudio2 libgl1 libegl1 libgles2 libglib2.0-0"
-  elif command -v dnf >/dev/null 2>&1; then
-    echo "  Instálalas con: sudo dnf install -y portaudio mesa-libGL mesa-libEGL mesa-libGLES"
+  if ! command -v ffmpeg >/dev/null 2>&1; then
+    warn "Falta 'ffmpeg' (opcional, necesario para reemplazar personajes en video)."
   fi
 }
 
@@ -191,6 +197,6 @@ if [[ "$INSTALL_BIN" -eq 1 ]]; then
 fi
 if [[ "$SYNC_MODE" == "cpu" && "$(uname -s)" == "Linux" ]] && command -v nvidia-smi >/dev/null 2>&1; then
   printf '\n'
-  echo "Nota: se detectó GPU NVIDIA. Para acelerar también la importación de imágenes:"
+  echo "Nota: se detectó GPU NVIDIA. Para acelerar también la importación y edición de video:"
   echo "  cd \"$PROJECT_DIR\" && uv sync --no-group cpu --extra cuda"
 fi

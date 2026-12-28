@@ -188,6 +188,10 @@ try {
 
 Create-DesktopShortcut $projectDir
 
+if (-not (Get-Command ffmpeg -ErrorAction SilentlyContinue)) {
+    Write-Warn "Falta 'ffmpeg' (opcional, necesario para exportar video MP4): winget install --id Gyan.FFmpeg -e"
+}
+
 Write-Host ""
 Write-Ok "Curituber instalado correctamente en: $projectDir"
 Write-Host "Para abrirlo:"
@@ -196,6 +200,6 @@ Write-Host "  - O ejecuta: $projectDir\scripts\menu.bat"
 if (-not $Cuda -and -not $Gpu -and (Get-Command nvidia-smi -ErrorAction SilentlyContinue)) {
     Write-Host ""
     Write-Host "Nota: se detecto GPU NVIDIA. El modo en vivo ya usa tu GPU con OpenGL;" -ForegroundColor DarkGray
-    Write-Host "si quieres acelerar tambien la importacion de imagenes, ejecuta:" -ForegroundColor DarkGray
+    Write-Host "si quieres acelerar tambien la importacion y edicion de video, ejecuta:" -ForegroundColor DarkGray
     Write-Host "  cd `"$projectDir`"; uv sync --no-group cpu --extra cuda" -ForegroundColor DarkGray
 }
