@@ -1,4 +1,8 @@
-"""Pantallas TUI para reemplazo de personajes en video (Modo Curis)."""
+"""Pantalla «Reemplazar en video» (modo Curis): clip, personajes, opciones y render MP4.
+
+Sigue el mismo esquema que «Importar personaje»: cabecera con lo elegido, pasos numerados,
+opciones con ←/→ y la generación con barra por fases y Esc para cancelar.
+"""
 
 from __future__ import annotations
 
@@ -7,10 +11,16 @@ import os
 from pathlib import Path
 import subprocess
 import sys
-import threading
 from typing import Any
 
-from curituber.app.menu_base import clean_user_path, cycle, find_index
+from curituber.app.menu_base import (
+    back_items,
+    clean_user_path,
+    cycle,
+    info_line,
+    setting_item,
+    yes_no,
+)
 from curituber.app.menu_gpu import GpuScreens
 from curituber.app.pasted_path import video_path_problem
 from curituber.app.tui import MenuItem, menu_section
@@ -26,6 +36,7 @@ _OCCLUSION_STRIDES = (0, 1, 2, 4, 6)
 _PREVIEW_SECONDS = 5.0
 _TINT_CHOICES = (0.0, 0.15, 0.25, 0.40, 0.60)
 _MARGIN_CHOICES = (1.00, 1.06, 1.12, 1.20)
+_ACTION_ROWS = frozenset({"pick_clip", "select", "preview", "run", "open", "more", "clear_cache"})
 
 
 @dataclass
@@ -114,7 +125,7 @@ class VideoScreens(GpuScreens):
         shots = {t.shot_index for t in targets}
         return f"{len(targets)} personaje(s) en {len(shots)} plano(s)"
 
-    def _video_header(self) -> list[str]:
+    def _video_context(self) -> list[str]:
         vs = self._vs()
         meta = getattr(self, "_video_meta", None)
         shots = getattr(self, "_video_shots", None)
@@ -123,24 +134,20 @@ class VideoScreens(GpuScreens):
         elif meta is not None:
             n_shots = len(shots) if shots else 1
             clip_txt = (
-                f"{vs.video_path.name} ({meta.width}×{meta.height} · {meta.fps:.0f} fps · "
-                f"{meta.duration_s:.1f}s · {n_shots} plano(s))"
+                f"{vs.video_path.name} · {meta.width}×{meta.height} · {meta.fps:.0f} fps · "
+                f"{meta.duration_s:.1f} s · {n_shots} plano(s)"
             )
         else:
             clip_txt = vs.video_path.name
-
+        ui = self._ui
         lines = [
-            f"{self._ui.bold('Clip')}      : {clip_txt}",
-            f"{self._ui.bold('Avatar')}    : {self._active_label()}",
-            f"{self._ui.bold('Selección')} : {self._selection_summary()}",
+            info_line(ui, "Clip", clip_txt),
+            info_line(ui, "Avatar", self._active_label()),
+            info_line(ui, "Selección", self._selection_summary()),
         ]
         if vs.output_path is not None:
-            lines.append(f"{self._ui.bold('Salida')}    : {vs.output_path}")
-        if self._status is not None:
-            lvl, msg = self._status
-            tag = self._ui.ok("✓") if lvl == "ok" else (self._ui.warn("!") if lvl == "warn" else self._ui.err("✗"))
-            lines.extend(("---", f"{tag} {msg}"))
-        return self._ui.render_box("Video", lines)
+            lines.append(info_line(ui, "Salida", str(vs.output_path)))
+        return lines
 
     def _load_clip(self, path: Path) -> bool:
         from curituber.video.pipeline import analyze_video_shots
@@ -269,15 +276,20 @@ class VideoScreens(GpuScreens):
             )
             for i, it in enumerate(items)
         ]
-        options.append(
-            MenuItem(
-                "mannequin",
-                f"{'★ ' if self.settings.active_glb is None else ''}Maniquí base",
-                key="m",
-            )
+        mannequin = MenuItem(
+            "mannequin",
+            f"{'★ ' if self.settings.active_glb is None else ''}Maniquí base",
+            key="m",
+            hint="integrado",
         )
-        options.append(MenuItem("back", "Volver", key="0"))
-        choice, _ = self._ui.select("Avatar por defecto", options, cancel_value="back")
+        choice, _ = self._screen(
+            "Avatar para el video",
+            [
+                info_line(self._ui, "Ahora", self._active_label()),
+                self._ui.dim("Se usa en los personajes nuevos y en el modo automático."),
+            ],
+            [menu_section("GUARDADOS"), *options, *back_items(mannequin)] if options else back_items(mannequin),
+        )
         if choice in (None, "back"):
             return
         if choice == "mannequin":
@@ -313,38 +325,39 @@ class VideoScreens(GpuScreens):
 
     def _video_more_options(self) -> None:
         vs = self._vs()
-        cur_val: str | None = "avatar"
+        cur: str | None = "avatar"
         while True:
             out_name = vs.output_path.name if vs.output_path is not None else "(auto)"
             options = [
-                MenuItem("avatar", f"Avatar          : {self._active_label()}", key="1"),
-                MenuItem("output", f"Salida          : {out_name}", key="2"),
-                menu_section("---"),
-                MenuItem("scenes", f"Cortes de plano : {'sí' if vs.detect_scenes else 'no'}", key="3", hint="←/→"),
-                MenuItem("mstride", f"Paso máscaras   : {_stride_label(vs.mask_stride)}", key="4", hint="←/→"),
-                MenuItem("istride", f"Paso borrado    : {_stride_label(vs.inpaint_stride)}", key="5", hint="←/→"),
-                MenuItem("ostride", f"Paso oclusiones : {_stride_label(vs.occlusion_stride)}", key="o", hint="←/→"),
-                MenuItem("tint", f"Tinte escena    : {int(round(vs.tint_strength * 100))} %", key="6", hint="←/→"),
-                MenuItem("margin", f"Margen tamaño   : {vs.scale_margin:.2f}×", key="7", hint="←/→"),
-                MenuItem("lipsync", f"Lip-sync audio  : {'sí' if vs.use_audio_lipsync else 'no'}", key="8", hint="←/→"),
-                MenuItem("gpu", f"Gráfica (GPU)   : {self._gpu_menu_label()}", key="9", hint="Enter detalles"),
-                MenuItem("force", f"Ignorar caché   : {'sí' if vs.force_retrack else 'no'}", key="f", hint="←/→"),
-                menu_section("---"),
-                MenuItem("back", "Volver", key="0"),
+                menu_section("SALIDA"),
+                setting_item("avatar", "Avatar", self._active_label(), key="1", hint="Enter elegir"),
+                setting_item("output", "Archivo", out_name, key="2", hint="Enter cambiar"),
+                menu_section("CALIDAD Y VELOCIDAD"),
+                setting_item("scenes", "Cortes de plano", yes_no(vs.detect_scenes), key="3"),
+                setting_item("mstride", "Paso máscaras", _stride_label(vs.mask_stride), key="4"),
+                setting_item("istride", "Paso borrado", _stride_label(vs.inpaint_stride), key="5"),
+                setting_item("ostride", "Paso oclusiones", _stride_label(vs.occlusion_stride), key="6"),
+                setting_item("gpu", "Gráfica", self._gpu_menu_label(), key="g", hint="Enter detalles"),
+                setting_item("force", "Ignorar caché", yes_no(vs.force_retrack), key="f", hint="recalcular todo"),
+                menu_section("ASPECTO"),
+                setting_item("tint", "Tinte de escena", f"{int(round(vs.tint_strength * 100))} %", key="7"),
+                setting_item("margin", "Margen tamaño", f"{vs.scale_margin:.2f}×", key="8"),
+                setting_item("lipsync", "Lip-sync audio", yes_no(vs.use_audio_lipsync), key="9"),
+                *back_items(),
             ]
-            choice, act = self._ui.select(
-                "Más opciones",
+            choice, act = self._screen(
+                "Reemplazar en video · más opciones",
+                self._video_context(),
                 options,
-                header_boxes=[self._video_header()],
-                initial=find_index(options, cur_val),
-                cancel_value="back",
-                allow_left_right=True,
-                footer="↑/↓ mover · Enter o ←/→ cambiar · Esc volver",
+                current=cur,
+                settings=True,
             )
             if choice in (None, "back"):
                 return
-            cur_val = choice
+            cur = choice
             step = -1 if act == "LEFT" else 1
+            if choice in ("avatar", "output") and act != "ENTER":
+                continue  # ←/→ no abre ventanas: solo cambia valores
             if choice == "avatar":
                 self._choose_default_avatar()
             elif choice == "output":
@@ -400,7 +413,7 @@ class VideoScreens(GpuScreens):
     def _estimate_text(self, cfg: Any, targets: list[Any] | None, preview_frames: int) -> str | None:
         """«≈ 12 min con la CPU» (None si aún no se puede estimar)."""
         from curituber.app.gpu_setup import gpu_status
-        from curituber.app.video_progress import format_duration
+        from curituber.app.progress_ui import format_duration
         from curituber.video.contracts import TargetSpec, clip_shots
         from curituber.video.pipeline import estimate_swap_seconds
 
@@ -434,14 +447,17 @@ class VideoScreens(GpuScreens):
             return
 
         if not self._video_targets:
-            mode_pick, _ = self._ui.select(
+            mode_pick, _ = self._screen(
                 "Sin personajes seleccionados",
                 [
-                    MenuItem("pick", "Abrir selector de personajes", key="1", hint="recomendado"),
-                    MenuItem("auto", "Seguir en modo automático", key="2", hint="1 personaje, sin borrar fondo"),
-                    MenuItem("back", "Cancelar", key="0"),
+                    "No has marcado a quién reemplazar en el clip.",
+                    self._ui.dim("El modo automático cambia a 1 personaje por plano y no borra el fondo."),
                 ],
-                cancel_value="back",
+                [
+                    MenuItem("pick", "Abrir selector de personajes", key="1", hint="recomendado"),
+                    MenuItem("auto", "Seguir en modo automático", key="2"),
+                    *back_items(label="Cancelar"),
+                ],
             )
             if mode_pick in (None, "back"):
                 return
@@ -456,8 +472,7 @@ class VideoScreens(GpuScreens):
                 needed.append("lama")
         self._ensure_video_models(needed)
 
-        from curituber.app.video_progress import EscCancelWatcher, StageProgressPrinter, format_duration
-        from curituber.video.contracts import VideoCancelled
+        from curituber.app.progress_ui import format_duration
         from curituber.video.pipeline import preview_frame_count, swap_video
 
         cfg = self._build_swap_config()
@@ -476,63 +491,34 @@ class VideoScreens(GpuScreens):
             output = vs.output_path
 
         estimate = self._estimate_text(cfg, targets, preview_frames)
-        title = "Vista previa" if preview else "Generar video"
-        info = [f"{self._ui.bold('Salida')}   : {output}"]
+        info = [info_line(self._ui, "Salida", str(output))]
         if preview:
-            info.append(f"{self._ui.bold('Tramo')}    : primeros {_PREVIEW_SECONDS:.0f} s del clip")
+            info.append(info_line(self._ui, "Tramo", f"primeros {_PREVIEW_SECONDS:.0f} s del clip"))
         if estimate:
-            info.append(f"{self._ui.bold('Tiempo')}   : {estimate}")
-        cancel_hint = "Esc dos veces o Ctrl+C: cancelar (lo ya calculado queda guardado)"
-        info.extend(("---", self._ui.dim(cancel_hint)))
-        self._ui.emit_lines(["", *self._ui.render_box(title, info)])
-
-        inline = self._ui.real_terminal
-        printer = StageProgressPrinter(
-            lambda line: self._ui.emit_lines([line]),
-            inline=inline,
-            width=self._ui.box_width(),
-        )
-        cancel = threading.Event()
+            info.append(info_line(self._ui, "Tiempo", estimate))
+        info.append(self._ui.dim("Si cancelas, lo ya calculado queda guardado para la próxima vez."))
+        clip = vs.video_path
         default_glb = self.settings.active_glb
-        try:
-            with self._ui.busy():
-                watcher = (
-                    EscCancelWatcher(
-                        cancel,
-                        self._read_key_timeout,
-                        on_first_press=lambda: printer.set_note("Esc otra vez para cancelar"),
-                        on_cancel=lambda: printer.set_note("cancelando…"),
-                    )
-                    if inline
-                    else None
-                )
-                if watcher is not None:
-                    watcher.__enter__()
-                try:
-                    res = swap_video(
-                        vs.video_path,
-                        output,
-                        glb_path=None if targets else default_glb,
-                        targets=targets,
-                        config=cfg,
-                        cache_dir=self.cache_dir,
-                        models_dir=self.models_dir,
-                        on_status=lambda msg: printer.message(f"  · {msg}"),
-                        on_stage_progress=printer,
-                        cancel_event=cancel,
-                        preview_frames=preview_frames,
-                    )
-                finally:
-                    if watcher is not None:
-                        watcher.__exit__(None, None, None)
-        except VideoCancelled:
-            printer.close(success=False)
-            self._set_status("warn", "Generación cancelada. Lo ya calculado queda en caché.")
+        res = self._run_task(
+            "Vista previa" if preview else "Generar video",
+            info,
+            lambda progress, cancel: swap_video(
+                clip,
+                output,
+                glb_path=None if targets else default_glb,
+                targets=targets,
+                config=cfg,
+                cache_dir=self.cache_dir,
+                models_dir=self.models_dir,
+                on_status=lambda msg: progress.message(f"  · {msg}"),
+                on_stage_progress=progress,
+                cancel_event=cancel,
+                preview_frames=preview_frames,
+            ),
+            cancelled_text="Generación cancelada. Lo ya calculado queda en caché.",
+        )
+        if res is None:
             return
-        except BaseException:
-            printer.close(success=False)
-            raise
-        printer.close()
         if not preview:
             vs.force_retrack = False
         vs.last_output = res.output_path
@@ -543,11 +529,6 @@ class VideoScreens(GpuScreens):
         )
         if preview and self._ui.real_terminal:
             open_with_default_app(res.output_path)
-
-    def _read_key_timeout(self, timeout: float) -> str:
-        from curituber.app.keys import read_key
-
-        return read_key(timeout)
 
     def _generate_video(self) -> None:
         self._run_swap(preview=False)
@@ -596,52 +577,36 @@ class VideoScreens(GpuScreens):
                 mode_lbl = _MODE_LABELS.get(vs.mode, vs.mode)
 
             options = [
+                menu_section("PASOS"),
                 MenuItem("pick_clip", "Elegir clip", key="1", hint="pegar o escribir ruta"),
                 MenuItem("select", "Seleccionar personajes", key="2", hint="clics, modo y avatar"),
-                MenuItem("run", "Generar video", key="3", hint="exportar MP4"),
                 MenuItem(
-                    "preview",
-                    "Vista previa rápida",
-                    key="v",
-                    hint=f"primeros {_PREVIEW_SECONDS:.0f} s",
+                    "preview", "Vista previa rápida", key="3", hint=f"opcional · primeros {_PREVIEW_SECONDS:.0f} s"
                 ),
+                MenuItem("run", "Generar video", key="4", hint="exportar MP4 con audio"),
             ]
             if vs.last_output is not None:
                 options.append(MenuItem("open", "Abrir video generado", key="a", hint=vs.last_output.name))
             options += [
-                menu_section("---"),
-                MenuItem("mode", f"Modo        : {mode_lbl}", key="4", hint="←/→"),
-                MenuItem(
-                    "inpaint",
-                    f"Fondo       : {'borrar (LaMa)' if vs.inpaint_background else 'mantener'}",
-                    key="5",
-                    hint="←/→",
+                menu_section("OPCIONES"),
+                setting_item("mode", "Modo", mode_lbl, key="5"),
+                setting_item(
+                    "inpaint", "Fondo", "borrar (LaMa)" if vs.inpaint_background else "mantener", key="6"
                 ),
-                MenuItem(
-                    "occlusion",
-                    f"Oclusiones  : {'sí' if vs.enable_occlusion else 'no'}",
-                    key="6",
-                    hint="←/→",
-                ),
-                MenuItem("more", "Más opciones", key="7", hint="salida, avatar, paso, tinte, escala"),
-                MenuItem("gpu", f"Gráfica     : {self._gpu_menu_label()}", key="g", hint="activar NVIDIA"),
-                menu_section("---"),
-                MenuItem("clear_cache", "Limpiar caché de videos", key="8", hint=cache_hint),
-                MenuItem("back", "Volver", key="0"),
+                setting_item("occlusion", "Oclusiones", yes_no(vs.enable_occlusion), key="7"),
+                setting_item("gpu", "Gráfica", self._gpu_menu_label(), key="g", hint="Enter detalles"),
+                MenuItem("more", "Más opciones", key="8", hint="salida, pasos, tinte, escala"),
+                *back_items(MenuItem("clear_cache", "Limpiar caché de videos", key="l", hint=cache_hint)),
             ]
-            choice, act = self._ui.select(
-                "",
-                options,
-                header_boxes=[self._video_header()],
-                initial=find_index(options, cur_val),
-                cancel_value="back",
-                allow_left_right=True,
-                footer="↑/↓ mover · Enter elegir · ←/→ cambiar · Esc volver",
+            choice, act = self._screen(
+                "Reemplazar en video", self._video_context(), options, current=cur_val, settings=True
             )
             if choice in (None, "back"):
                 return
             cur_val = choice
             step = -1 if act == "LEFT" else 1
+            if choice in _ACTION_ROWS and act != "ENTER":
+                continue  # ←/→ solo cambian valores: no abren ventanas ni empiezan nada
             if choice == "pick_clip":
                 if self._pick_video_file():
                     cur_val = "select" if not self._video_targets else "run"
@@ -655,7 +620,10 @@ class VideoScreens(GpuScreens):
             elif choice == "open":
                 self._open_last_output()
             elif choice == "gpu":
-                self.action_gpu()
+                if act in ("LEFT", "RIGHT"):
+                    self.settings.prefer_gpu = not self.settings.prefer_gpu
+                else:
+                    self.action_gpu()
             elif choice == "mode":
                 new_mode = cycle(_MODE_CHOICES, vs.mode, step)
                 if self._video_targets:

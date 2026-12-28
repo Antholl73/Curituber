@@ -1,7 +1,7 @@
 """Menú interactivo ligero en terminal (Linux, Windows y macOS) con secciones y flechas.
 
-`TerminalMenu` junta las pantallas de `menu_avatars.py`, `menu_video.py` y `menu_setup.py`
-y añade el bucle del menú principal.
+`TerminalMenu` junta las pantallas de `menu_avatars.py`, `menu_import.py`, `menu_video.py`,
+`menu_setup.py` y `menu_gpu.py` y añade el bucle del menú principal.
 """
 
 from __future__ import annotations
@@ -25,10 +25,9 @@ _ERROR_TITLES = {
     "video": "No se pudo procesar el video",
     "avatars": "Algo falló en Mis avatares",
     "import": "No se pudo importar el personaje",
-    "prompts": "No se pudo copiar el prompt",
-    "config": "Algo falló al configurar",
+    "config": "Algo falló al configurar la cámara",
     "stream": "Algo falló en la guía de streaming",
-    "tools": "Falló el diagnóstico o la descarga de modelos",
+    "gpu": "Algo falló en Gráfica y modelos IA",
 }
 
 
@@ -40,10 +39,32 @@ class TerminalMenu(AvatarScreens, VideoScreens, SetupScreens):
     def run(self) -> int:
         """Bucle del menú principal: muestra las opciones y ejecuta la elegida."""
         spin = MenuSpin(self._ui, self.cache_dir)  # Avatar actual girando a la derecha
+        if self._ui.real_terminal:  # La cabecera dirá qué gráfica hay sin esperar a abrirla
+            from curituber.app.gpu_setup import probe_in_background
+
+            probe_in_background()
         try:
             return self._main_loop(spin)
         finally:
             spin.close()
+
+    def _main_items(self) -> list[MenuItem]:
+        n_av, _, _ = cache_summary(self.cache_dir)
+        av_hint = f"{n_av} guardado(s) · elegir, puntos, borrar" if n_av else "maniquí base"
+        return [
+            menu_section("MODOS"),
+            MenuItem("live", "Avatar en vivo", key="1", hint="seguimiento 3D con cámara"),
+            MenuItem("video", "Reemplazar en video", key="2", hint="clip, personajes y render MP4"),
+            menu_section("AVATARES"),
+            MenuItem("avatars", "Mis avatares", key="3", hint=av_hint),
+            MenuItem("import", "Importar personaje", key="4", hint="imagen, hoja de 4 vistas o .glb"),
+            menu_section("AJUSTES"),
+            MenuItem("config", "Cámara y vista", key="5", hint="cámara, encuadre, seguimiento, VCam"),
+            MenuItem("stream", "OBS y cámara virtual", key="6", hint="Linux / Windows / macOS"),
+            MenuItem("gpu", "Gráfica y modelos IA", key="7", hint="GPU NVIDIA y descargas"),
+            menu_section("---"),
+            MenuItem("exit", "Salir", key="0"),
+        ]
 
     def _main_loop(self, spin: MenuSpin) -> int:
         actions: dict[str, Callable[[], None]] = {
@@ -51,71 +72,26 @@ class TerminalMenu(AvatarScreens, VideoScreens, SetupScreens):
             "video": self.action_video,
             "avatars": self.action_my_avatars,
             "import": self.action_import,
-            "prompts": self.action_ai_prompts,
             "config": self.action_configure,
             "stream": self.action_streaming_setup,
-            "tools": self.action_tools,
+            "gpu": self.action_gpu,
         }
         cur_val: str | None = "live"
         while True:
-            n_av, _, _ = cache_summary(self.cache_dir)
-            av_hint = (
-                f"{n_av} guardado(s) · elegir, puntos, borrar"
-                if n_av
-                else "maniquí base / caché vacío"
-            )
-            main_items = [
-                menu_section("MODOS"),
-                MenuItem("live", "Avatar en vivo", key="1", hint="seguimiento 3D con cámara"),
-                MenuItem(
-                    "video",
-                    "Reemplazar en video",
-                    key="2",
-                    hint="clip, personajes y render MP4",
-                ),
-                menu_section("AVATARES"),
-                MenuItem("avatars", "Mis avatares", key="3", hint=av_hint),
-                MenuItem(
-                    "import",
-                    "Importar personaje",
-                    key="4",
-                    hint="imagen, hoja 4 vistas o .glb",
-                ),
-                MenuItem(
-                    "prompts",
-                    "Prompts para hojas IA",
-                    key="5",
-                    hint="copiar plantilla",
-                ),
-                menu_section("AJUSTES"),
-                MenuItem(
-                    "config",
-                    "Cámara y vista",
-                    key="6",
-                    hint="encuadre, fondo, VCam, PIP, pose",
-                ),
-                MenuItem(
-                    "stream", "OBS y Cámara Virtual", key="7", hint="Linux / Windows / macOS"
-                ),
-                MenuItem(
-                    "tools", "Diagnóstico y modelos", key="8", hint="cámara y descargas IA"
-                ),
-                menu_section("---"),
-                MenuItem("exit", "Salir", key="0"),
-            ]
+            main_items = self._main_items()
             status = self._status_box()
             shown = spin.panel_for(self.settings.active_glb, len(status) + len(main_items) + 2)
             width = shown[1] if shown else None
             if width is not None:  # Más estrecho junto al avatar (el alto no cambia)
                 status = self._status_box(width)
             choice, _ = self._ui.select(
-                "Menú principal",
+                "",
                 main_items,
                 header_boxes=[status],
                 initial=find_index(main_items, cur_val),
                 cancel_value="exit" if self._ui.interactive else None,
-                footer="↑/↓ mover · Enter elegir · 0-8 atajo · Esc salir",
-                prompt_text="  Opción [0-8]: ",
+                footer="↑/↓ mover · Enter elegir · 0-7 atajo · Esc salir",
+                prompt_text="  Opción [0-7]: ",
                 width=width,
                 animation=shown[0] if shown else None,
             )

@@ -409,32 +409,47 @@ def _run_command(args: argparse.Namespace) -> int:
         return 0
 
     if args.command == "import-avatar":
+        from curituber.app.progress_ui import StageProgressPrinter
+        from curituber.core.tasks import TaskCancelled
+
         if args.edit_points and not _edit_points(args.image):
-            print("[Hito 3] Edición cancelada: no se cambió nada.")
+            print("[Importar] Edición cancelada: no se cambió nada.")
             return 1
-        res = build_or_load_avatar(
-            args.image,
-            output_path=args.out,
-            force=args.force,
-            force_matting=args.force_matting,
-            prefer_gpu=not args.cpu_only,
-            grid_height=args.grid_height,
-            max_tex_dim=args.tex_size,
+        # Misma barra por fases que `swap-video` (en logs, una línea por fase).
+        printer = StageProgressPrinter(
+            lambda line: print(line, flush=True),
+            inline=sys.stdout.isatty(),
+            width=shutil.get_terminal_size((100, 24)).columns - 1,
+            indent="[Importar] ",
         )
-        mode = "FULL_BODY" if res.is_full_body else "UPPER_BODY"
-        src_tag = (
-            "CACHE"
-            if res.cached
-            else f"BUILT vertices={res.vertex_count} tris={res.triangle_count}"
-        )
-        face_tag = f"boca={'si' if res.has_mouth else 'no'}"
+        try:
+            res = build_or_load_avatar(
+                args.image,
+                output_path=args.out,
+                force=args.force,
+                force_matting=args.force_matting,
+                prefer_gpu=not args.cpu_only,
+                grid_height=args.grid_height,
+                max_tex_dim=args.tex_size,
+                on_progress=printer,
+            )
+        except TaskCancelled:
+            printer.close(success=False)
+            print("[Importar] Cancelado: no se guardó nada.")
+            return 130
+        except BaseException:
+            printer.close(success=False)
+            raise
+        printer.close()
+        kind = "cuerpo completo" if res.is_full_body else "solo torso"
+        origin = "caché" if res.cached else f"{res.vertex_count} vértices, {res.triangle_count} triángulos"
         print(
-            f"[Hito 3] {res.glb_path} | {src_tag} | tipo={mode} | "
-            f"pose={res.pose_detected} | vistas={res.view_count} | {face_tag} | "
-            f"tiempo={res.elapsed_s:.2f}s"
+            f"[Importar] Listo -> {res.glb_path} | {origin} | tipo={kind} | "
+            f"pose={'sí' if res.pose_detected else 'no'} | vistas={res.view_count} | "
+            f"boca={'sí' if res.has_mouth else 'no'} | tiempo={res.elapsed_s:.2f}s"
         )
         for note in res.notes:
-            print(f"[Hito 3] Aviso: {note}")
+            print(f"[Importar] Aviso: {note}")
         return 0
 
     if args.command == "track":
@@ -552,7 +567,7 @@ def _run_command(args: argparse.Namespace) -> int:
                     print("[Video] Selección cancelada: no se generó ningún video.")
                     return 1
 
-        from curituber.app.video_progress import StageProgressPrinter
+        from curituber.app.progress_ui import StageProgressPrinter
         from curituber.video.contracts import VideoCancelled
         from curituber.video.io import probe_video
         from curituber.video.pipeline import preview_frame_count

@@ -148,12 +148,12 @@ def build_streaming_guide(
             status_lines=(
                 "Cámara virtual: usa el driver de OBS Virtual Camera (incluido con OBS Studio).",
                 "1) Instala OBS Studio (o Unity Capture) una sola vez.",
-                "2) En Curituber activa 'Cámara virtual' y elige fondo 'green' (chroma) o 'dark'.",
+                "2) En Curituber activa «Cámara virtual» y elige «Fondo VCam: verde» (chroma) u «oscuro».",
                 "3) En Discord, Meet o Zoom selecciona 'OBS Virtual Camera'.",
             ),
             obs_lines=(
                 "OBS con transparencia real (sin pantalla verde):",
-                "1) En Curituber pon Fondo='transparent' y Sin bordes='sí'.",
+                "1) En Curituber pon «Fondo ventana: transparente» y «Sin bordes: sí».",
                 "2) En OBS agrega 'Captura de ventana' (método Windows 10/11) → ventana 'Curituber'.",
                 "3) Marca 'Permitir transparencia' en las propiedades de la captura.",
             ),
@@ -183,7 +183,7 @@ def build_streaming_guide(
             ),
             obs_lines=(
                 "OBS con transparencia real (sin pantalla verde):",
-                "1) En Curituber pon Fondo='transparent' y Sin bordes='sí'.",
+                "1) En Curituber pon «Fondo ventana: transparente» y «Sin bordes: sí».",
                 "2) En OBS agrega 'Captura de pantalla de macOS' → método 'Captura de ventana' → 'Curituber'.",
             ),
             copy_actions=(
@@ -223,20 +223,20 @@ def build_streaming_guide(
         obs_lines = (
             "OBS con transparencia real en Niri (PipeWire):",
             "1) Pega la regla KDL en ~/.config/niri/config.kdl.",
-            "2) En Curituber pon Fondo='transparent' y Sin bordes='sí'.",
+            "2) En Curituber pon «Fondo ventana: transparente» y «Sin bordes: sí».",
             "3) En OBS añade 'Captura de ventana (PipeWire)' → 'Curituber'.",
         )
     elif info.desktop == "hyprland":
         obs_lines = (
             "OBS con transparencia real en Hyprland (PipeWire):",
             "1) Pega las windowrulev2 en ~/.config/hypr/hyprland.conf.",
-            "2) En Curituber pon Fondo='transparent' y Sin bordes='sí'.",
+            "2) En Curituber pon «Fondo ventana: transparente» y «Sin bordes: sí».",
             "3) En OBS añade 'Captura de ventana (PipeWire)' → 'Curituber'.",
         )
     else:
         obs_lines = (
             "OBS con transparencia real en Linux (Wayland PipeWire / X11):",
-            "1) En Curituber pon Fondo='transparent' y Sin bordes='sí'.",
+            "1) En Curituber pon «Fondo ventana: transparente» y «Sin bordes: sí».",
             "2) En OBS añade 'Captura de ventana (PipeWire)' en Wayland o 'Captura de ventana (XComposite)' en X11.",
             "3) Marca 'Permitir transparencia' / 'Swap red and blue' solo si tu compositor lo requiere.",
         )

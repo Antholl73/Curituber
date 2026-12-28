@@ -400,11 +400,12 @@ class TerminalUI:
                     idx = selectable_idxs[pos]
                     w = width or self.box_width()
                     inner = w - 4
+                    label_w = self._hint_column(items, inner)
                     frame: list[str] = []
                     for box in header_boxes or []:
                         frame.extend(box)
                     rows = [
-                        self._format_interactive_item(it, i == idx, inner)
+                        self._format_interactive_item(it, i == idx, inner, label_w)
                         for i, it in enumerate(items)
                     ]
                     frame.extend(self.render_box(title, rows, width=w, footer=footer))
@@ -462,14 +463,29 @@ class TerminalUI:
         hint = f"  ({item.hint})" if item.hint else ""
         return f"{prefix}{item.label}{hint}"
 
-    def _format_interactive_item(self, item: MenuItem, selected: bool, inner: int) -> str:
+    @staticmethod
+    def _hint_column(items: list[MenuItem], inner: int) -> int:
+        """Ancho de etiqueta para que las pistas de una lista empiecen todas en la misma columna.
+
+        Se deja sitio para que la pista se lea (unas 24 columnas); las etiquetas más largas
+        simplemente la empujan.
+        """
+        widths = [visible_width(it.label) for it in items if it.selectable and it.hint]
+        if not widths:
+            return 0
+        return min(max(widths), max(16, inner - 8 - 24))
+
+    def _format_interactive_item(
+        self, item: MenuItem, selected: bool, inner: int, label_w: int = 0
+    ) -> str:
         """Opción en modo flechas; la seleccionada va resaltada con `▸`."""
         if not item.selectable:
             if item.label == "---":
                 return "---"
             return f"  {self.dim(item.label)}"
         key_tag = f"[{item.key}] " if item.key is not None else "    "
-        hint_txt = f"  {item.hint}" if item.hint else ""
+        gap = " " * max(2, label_w - visible_width(item.label) + 2)
+        hint_txt = f"{gap}{item.hint}" if item.hint else ""
         if selected:
             raw = f"▸ {key_tag}{item.label}{hint_txt}"
             padded = pad_line(raw, inner)

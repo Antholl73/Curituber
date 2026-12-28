@@ -21,6 +21,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
+import threading
 
 _PROBE_CODE = (
     "import json, onnxruntime as ort\n"
@@ -30,6 +31,8 @@ _PROBE_CODE = (
 )
 
 _cached_status: GpuStatus | None = None
+_probe_lock = threading.Lock()  # El menú puede comprobarla en segundo plano a la vez
+_background: threading.Thread | None = None
 
 
 @dataclass(frozen=True)
@@ -189,9 +192,27 @@ def _probe_onnxruntime() -> tuple[tuple[str, ...], tuple[str, ...], str, str]:
 
 def gpu_status(*, refresh: bool = False) -> GpuStatus:
     """Estado actual (cacheado en el proceso; `refresh=True` vuelve a consultarlo)."""
+    with _probe_lock:
+        if _cached_status is not None and not refresh:
+            return _cached_status
+        return _probe_status()
+
+
+def probe_in_background() -> None:
+    """Empieza a comprobar la gráfica en un hilo (el menú no espera; ver `probing()`)."""
+    global _background
+    if _cached_status is not None or probing():
+        return
+    _background = threading.Thread(target=gpu_status, name="curi-gpu-probe", daemon=True)
+    _background.start()
+
+
+def probing() -> bool:
+    return _background is not None and _background.is_alive()
+
+
+def _probe_status() -> GpuStatus:
     global _cached_status
-    if _cached_status is not None and not refresh:
-        return _cached_status
     name, vram = detect_nvidia_gpu()
     available, selected, version, err = _probe_onnxruntime()
     _cached_status = GpuStatus(

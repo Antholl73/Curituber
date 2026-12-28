@@ -5,8 +5,9 @@ from __future__ import annotations
 import argparse
 from pathlib import Path
 
-from curituber.avatar.pipeline import build_or_load_avatar, propose_points
+from curituber.avatar.pipeline import IMPORT_STAGES, build_or_load_avatar, propose_points
 from curituber.avatar.pose_points import save_points
+from curituber.core.tasks import ProgressEvent, emit_progress
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -22,6 +23,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--grid-height", type=int, default=160)
     p.add_argument("--tex-size", type=int, default=896)
     p.add_argument("--points-only", action="store_true")
+    p.add_argument("--progress", action="store_true", help="Avisa de cada fase por stdout")
     args = p.parse_args(argv)
 
     if args.points_only:
@@ -46,8 +48,13 @@ def main(argv: list[str] | None = None) -> int:
         grid_height=args.grid_height,
         max_tex_dim=args.tex_size,
         isolate_process=False,
+        on_progress=_report_stage if args.progress else None,
     )
     return 0
+
+
+def _report_stage(ev: ProgressEvent) -> None:
+    emit_progress(ev.phase_index - 1, len(IMPORT_STAGES))
 
 
 if __name__ == "__main__":

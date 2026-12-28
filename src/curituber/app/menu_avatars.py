@@ -1,4 +1,4 @@
-"""Pantallas de avatares: iniciar en vivo, "Mis avatares" (puntos, rehacer, borrar) e importar."""
+"""Pantallas de avatares: iniciar en vivo y «Mis avatares» (puntos, reconstruir, borrar)."""
 
 from __future__ import annotations
 
@@ -6,26 +6,22 @@ from datetime import datetime
 from pathlib import Path
 
 from curituber.app.image_picker import pick_image
-from curituber.app.menu_base import MenuBase, clean_user_path, face_label, kind_label
+from curituber.app.menu_base import back_items, face_label, info_line, kind_label, yes_no
+from curituber.app.menu_import import ImportScreens
 from curituber.app.tui import MenuItem, menu_section
 from curituber.avatar.catalog import (
     CachedAvatar,
+    cache_summary,
     clear_avatar_cache,
     delete_cached_avatar,
     delete_manual_points,
-    import_external_glb,
+    inspect_cached_avatar,
     list_cached_avatars,
 )
-from curituber.avatar.pipeline import (
-    build_or_load_avatar,
-    compute_avatar_cache_path,
-    propose_points,
-    store_points,
-)
 
 
-class AvatarScreens(MenuBase):
-    """Opciones 1-3 del menú principal: todo lo que crea, elige o borra avatares."""
+class AvatarScreens(ImportScreens):
+    """Opciones 1 y 3 del menú principal: elegir, revisar, reconstruir o borrar avatares."""
 
     def _catalog_items(self, items: list[CachedAvatar]) -> list[MenuItem]:
         """Opciones del catálogo (★ = activo) con tamaño, tipo y vistas."""
@@ -38,7 +34,7 @@ class AvatarScreens(MenuBase):
             label = f"{item.name} [{item.path.stem[-4:]}]" if counts[item.name] > 1 else item.name
             tags = [f"{item.size_mb:.1f} MB", kind_label(item)]
             if item.view_count > 1:
-                tags.append(f"{item.view_count}v")
+                tags.append(f"{item.view_count} vistas")
             if item.has_manual_points:
                 tags.append("puntos")
             if item.notes:
@@ -47,118 +43,39 @@ class AvatarScreens(MenuBase):
                 MenuItem(
                     value=f"idx:{idx - 1}",
                     label=f"{mark}{label}",
-                    key=str(idx),
+                    key=str(idx) if idx < 10 else None,
                     hint=" · ".join(tags),
                 )
             )
         return out
 
-    def _run_points_editor(self, image: Path) -> bool:
-        """Abre el editor sobre `image` y guarda; False si se cancela."""
-        from curituber.app.points_editor import edit_points
-        from curituber.avatar.image_source import load_reference_rgba
+    def _mannequin_item(self) -> MenuItem:
+        star = "★ " if self.settings.active_glb is None else ""
+        return MenuItem("mannequin", f"{star}Maniquí base", key="m", hint="integrado")
 
-        self._ui.clear()
-        self._ui.emit_lines(
-            self._ui.render_box(
-                "Editor de puntos de referencia",
-                [
-                    f"Imagen: {image.name}",
-                    "Detectando postura inicial y abriendo la ventana del editor...",
-                    "En la ventana pulsa [M] para alternar Cuerpo / Manos / Cara (ojos y boca).",
-                ],
-            )
-        )
-        with self._ui.busy():
-            edited = edit_points(
-                load_reference_rgba(image),
-                propose_points(image, cache_dir=self.cache_dir, models_dir=self.models_dir),
-            )
-        if edited is None:
-            self._set_status("warn", "Edición de puntos cancelada.")
-            return False
-        store_points(image, edited, cache_dir=self.cache_dir)
-        self._set_status("ok", f"Puntos guardados para {image.name}.")
-        return True
-
-    def _rebuild_image(
-        self,
-        image: Path,
-        *,
-        force: bool = False,
-        force_matting: bool = False,
-        previous_glb: Path | None = None,
-    ) -> Path | None:
-        """Construye el avatar de `image`, lo activa y ofrece borrar el viejo."""
-        self._ui.emit_lines([f"  Construyendo avatar 3D desde {image.name}..."])
-        with self._ui.busy():
-            res = build_or_load_avatar(
-                image,
-                cache_dir=self.cache_dir,
-                models_dir=self.models_dir,
-                force=force,
-                force_matting=force_matting,
-                prefer_gpu=self.settings.prefer_gpu,
-            )
-        tag = (
-            "CACHÉ"
-            if res.cached
-            else f"GENERADO ({res.vertex_count} verts, {res.triangle_count} tris)"
-        )
-        kind = "cuerpo completo" if res.is_full_body else "solo torso"
-        f_l, f_r = res.finger_counts
-        fingers_txt = f" · dedos={f_l}+{f_r}" if (f_l or f_r) else ""
-        summary = [
-            f"Archivo : {res.glb_path.name} [{tag}]",
-            f"Detalle : {kind} · {res.view_count} vista(s){fingers_txt} · {res.elapsed_s:.2f}s",
-            f"Rostro  : {face_label(res.has_mouth)}",
-        ]
-        for note in res.notes:
-            summary.append(f"Aviso   : {note}")
-        self._ui.emit_lines(self._ui.render_box("Resultado de importación", summary))
-        self.settings.active_glb = res.glb_path
-        self._set_status(
-            "ok", f"Listo: {res.glb_path.name} ({res.view_count} vista(s){fingers_txt})"
-        )
-
-        if (
-            previous_glb is not None
-            and previous_glb != res.glb_path
-            and previous_glb.is_file()
-            and self._ui.confirm(
-                f"¿Eliminar la versión anterior del caché ({previous_glb.name})?",
-                default=True,
-            )
-        ):
-            delete_cached_avatar(previous_glb, cache_dir=self.cache_dir)
-            self._set_status("ok", f"Actualizado a {res.glb_path.name} (anterior eliminada).")
-        return res.glb_path
-
-    def _details_box(self, item: CachedAvatar) -> list[str]:
-        """Recuadro con toda la información de un avatar guardado."""
+    def _details_lines(self, item: CachedAvatar) -> list[str]:
+        """Toda la información de un avatar guardado, para la cabecera de sus acciones."""
+        ui = self._ui
         mtime = datetime.fromtimestamp(item.modified_ts).strftime("%Y-%m-%d %H:%M")
         f_l, f_r = item.finger_counts
-        fingers_line = f"izq={f_l}, der={f_r}" if (f_l or f_r) else "sin cápsulas individuales"
+        fingers = f"dedos {f_l}+{f_r}" if (f_l or f_r) else "sin dedos sueltos"
         src_txt = str(item.source_image) if item.source_image else "(no registrada)"
         if item.source_image and not item.source_exists:
             src_txt += " [no encontrada]"
         lines = [
-            f"Archivo       : {item.path.name}",
-            f"Tamaño / Fecha: {item.size_mb:.2f} MB  ·  {mtime}",
-            f"Geometría     : {item.vertices} vértices · {item.triangles} triángulos",
-            (
-                f"Tipo / Vistas : {kind_label(item)} · {item.view_count} vista(s) · dedos: "
-                f"{fingers_line}"
+            info_line(ui, "Archivo", f"{item.path.name} · {item.size_mb:.2f} MB · {mtime}"),
+            info_line(ui, "Geometría", f"{item.vertices} vértices · {item.triangles} triángulos"),
+            info_line(
+                ui,
+                "Tipo",
+                f"{kind_label(item)} · {item.view_count} vista(s) · {fingers} · "
+                f"{face_label(item.has_mouth)}",
             ),
-            f"Rostro        : {face_label(item.has_mouth)}",
-            f"Imagen origen : {src_txt}",
-            f"Puntos a mano : {'sí' if item.has_manual_points else 'no'}",
+            info_line(ui, "Imagen", src_txt),
+            info_line(ui, "Puntos", "a mano" if item.has_manual_points else "automáticos"),
         ]
-        if item.notes:
-            lines.append("---")
-            for note in item.notes:
-                lines.append(f"Aviso: {note}")
-        return self._ui.render_box(f"Avatar · {item.name}", lines)
+        lines.extend(info_line(ui, "Aviso", note) for note in item.notes)
+        return lines
 
     def _resolve_source_image(self, item: CachedAvatar) -> Path | None:
         """Imagen original del avatar o, si falta, la pide."""
@@ -168,7 +85,7 @@ class AvatarScreens(MenuBase):
             self._ui,
             title=f"Imagen original de {item.name}",
             intro=[
-                "No se encuentra la imagen original de este modelo.",
+                "No se encuentra la imagen original de este avatar.",
                 "Cópiala y pégala aquí, o escribe su ruta.",
             ],
             prompt="  Ruta de la imagen original: ",
@@ -177,20 +94,19 @@ class AvatarScreens(MenuBase):
     # --- 1. En vivo -------------------------------------------------------------------------
 
     def action_run_live(self) -> None:
-        """1. En vivo con el avatar activo (o elegir uno guardado)."""
+        """1. En vivo con el avatar activo (si no hay, deja elegir uno guardado)."""
         if self.settings.active_glb is None:
             items = list_cached_avatars(self.cache_dir)
             if items:
-                options = self._catalog_items(items) + [
-                    menu_section("---"),
-                    MenuItem("mannequin", "Iniciar con el maniquí base", key="m"),
-                    MenuItem("back", "Volver", key="0"),
+                options = [
+                    menu_section("GUARDADOS"),
+                    *self._catalog_items(items),
+                    *back_items(self._mannequin_item()),
                 ]
-                choice, _ = self._ui.select(
-                    "Elegir avatar para iniciar en vivo",
+                choice, _ = self._screen(
+                    "Avatar en vivo",
+                    ["¿Con qué avatar empiezas? Se queda como avatar activo."],
                     options,
-                    header_boxes=[self._status_box()],
-                    cancel_value="back",
                 )
                 if choice in (None, "back"):
                     return
@@ -198,119 +114,132 @@ class AvatarScreens(MenuBase):
                     self.settings.active_glb = items[int(choice[4:])].path
         self._launch_avatar(self.settings.active_glb)
 
-    # --- 2. Mis avatares (elegir, editar puntos, reconstruir, eliminar) ---------------------
+    # --- 3. Mis avatares --------------------------------------------------------------------
 
     def action_my_avatars(self) -> None:
-        """2. Mis avatares: lista el caché y abre las acciones del elegido."""
+        """3. Mis avatares: lista el caché y abre las acciones del elegido."""
+        cur: str | None = None
         while True:
             items = list_cached_avatars(self.cache_dir)
+            n_av, total_mb, _ = cache_summary(self.cache_dir)
+            context = [
+                info_line(self._ui, "Activo", self._active_label()),
+                info_line(
+                    self._ui,
+                    "Guardados",
+                    f"{n_av} avatar(es) · {total_mb:.1f} MB"
+                    if n_av
+                    else "ninguno todavía (crea uno en «Importar personaje»)",
+                ),
+            ]
             options: list[MenuItem] = []
             if items:
-                options.append(menu_section("GUARDADOS EN CACHÉ"))
-                options.extend(self._catalog_items(items))
-                options.append(menu_section("---"))
-            options.append(
-                MenuItem(
-                    "mannequin",
-                    f"{'★ ' if self.settings.active_glb is None else ''}Maniquí base",
-                    key="m",
-                    hint="integrado",
-                )
-            )
+                options += [menu_section("GUARDADOS"), *self._catalog_items(items)]
+            extra = [self._mannequin_item()]
             if items:
-                options.append(MenuItem("clear", "Limpiar todo el caché", key="l"))
-            options.append(MenuItem("back", "Volver al menú principal", key="0"))
+                extra.append(MenuItem("clear", "Limpiar todo el caché", key="l", hint=f"{n_av} avatar(es)"))
+            options += back_items(*extra)
 
-            choice, _ = self._ui.select(
-                "Mis avatares",
-                options,
-                header_boxes=[self._status_box()],
-                cancel_value="back",
-            )
+            choice, _ = self._screen("Mis avatares", context, options, current=cur)
             if choice in (None, "back"):
                 return
+            cur = choice
             if choice == "mannequin":
                 self.settings.active_glb = None
                 self._set_status("ok", "Avatar activo: Maniquí base.")
-                if self._ui.confirm("¿Iniciar el maniquí en vivo ahora?", default=False):
-                    self._launch_avatar(None)
-                continue
-            if choice == "clear":
-                if self._ui.confirm(
-                    f"¿Eliminar los {len(items)} modelos .glb del caché?", default=False
-                ):
+            elif choice == "clear":
+                if self._ui.confirm(f"¿Eliminar los {len(items)} avatares guardados?", default=False):
                     with self._ui.busy():
                         removed = clear_avatar_cache(self.cache_dir)
                     if self.settings.active_glb and not self.settings.active_glb.is_file():
                         self.settings.active_glb = None
-                    self._set_status("ok", f"Se eliminaron {removed} modelos del caché.")
-                continue
-            if not choice.startswith("idx:"):
-                continue
-            self._avatar_actions(items[int(choice[4:])])
+                    self._set_status("ok", f"Se eliminaron {removed} avatares.")
+                    cur = None
+            elif choice.startswith("idx:"):
+                self._avatar_actions(items[int(choice[4:])])
 
     def _avatar_actions(self, item: CachedAvatar) -> None:
-        """Submenú de un avatar: en vivo, activar, puntos, rehacer o borrar."""
-        sub_items = [
-            MenuItem("live", "Iniciar en vivo ahora", key="1"),
-            MenuItem("use", "Dejar como avatar activo", key="2"),
-            menu_section("---"),
-            MenuItem("edit", "Editar puntos (cuerpo / manos / ojos / boca)", key="3"),
-            MenuItem("rm_pts", "Quitar puntos manuales", key="4"),
-            MenuItem("rebuild", "Reconstruir desde la imagen", key="5"),
-            MenuItem("delete", "Eliminar del caché", key="6"),
-            menu_section("---"),
-            MenuItem("back", "Volver a Mis avatares", key="0"),
-        ]
-        act, _ = self._ui.select(
-            f"Acciones para {item.name}",
-            sub_items,
-            header_boxes=[self._details_box(item)],
-            cancel_value="back",
-        )
-        if act in (None, "back"):
-            return
-        if act == "live":
-            self.settings.active_glb = item.path
-            self._launch_avatar(item.path)
-        elif act == "use":
-            self.settings.active_glb = item.path
-            self._set_status("ok", f"Avatar activo: {item.name}")
-        elif act == "edit":
-            self._edit_avatar_points(item)
-        elif act == "rm_pts":
-            self._remove_avatar_points(item)
-        elif act == "rebuild":
-            src = self._resolve_source_image(item)
-            if src is not None:
-                self._rebuild_image(src, force=True, previous_glb=item.path)
-        elif act == "delete":
-            self._delete_avatar(item)
+        """Acciones de un avatar; se queda en la pantalla hasta volver o borrarlo."""
+        cur: str | None = "live"
+        while True:
+            options = [
+                menu_section("USAR"),
+                MenuItem("live", "Iniciar en vivo", key="1"),
+                MenuItem(
+                    "use",
+                    "Dejar como avatar activo",
+                    key="2",
+                    hint="ya es el activo" if self.settings.active_glb == item.path else "",
+                ),
+                menu_section("EDITAR"),
+                MenuItem("edit", "Editar puntos", key="3", hint="cuerpo, manos, ojos y boca"),
+                MenuItem(
+                    "rm_pts",
+                    "Quitar puntos manuales",
+                    key="4",
+                    hint=f"tiene: {yes_no(item.has_manual_points)}",
+                ),
+                MenuItem("rebuild", "Reconstruir desde la imagen", key="5"),
+                MenuItem("delete", "Eliminar", key="6", hint="borra el .glb del caché"),
+                *back_items(),
+            ]
+            act, _ = self._screen(
+                f"Avatar · {item.name}", self._details_lines(item), options, current=cur
+            )
+            if act in (None, "back"):
+                return
+            cur = act
+            new_glb: Path | None = None
+            if act == "live":
+                self.settings.active_glb = item.path
+                self._launch_avatar(item.path)
+            elif act == "use":
+                self.settings.active_glb = item.path
+                self._set_status("ok", f"Avatar activo: {item.name}")
+            elif act == "edit":
+                new_glb = self._edit_avatar_points(item)
+            elif act == "rm_pts":
+                new_glb = self._remove_avatar_points(item)
+            elif act == "rebuild":
+                src = self._resolve_source_image(item)
+                if src is not None:
+                    res = self._build_avatar(src, force=True, previous_glb=item.path)
+                    new_glb = res.glb_path if res is not None else None
+            elif act == "delete" and self._delete_avatar(item):
+                return
+            if new_glb is not None and new_glb.is_file():
+                item = inspect_cached_avatar(new_glb, self.cache_dir)  # Ver el avatar nuevo
+            elif not item.path.is_file():
+                return
 
-    def _edit_avatar_points(self, item: CachedAvatar) -> None:
+    def _edit_avatar_points(self, item: CachedAvatar) -> Path | None:
         """Abre el editor sobre la imagen original y ofrece reconstruir con los puntos nuevos."""
         src = self._resolve_source_image(item)
         if src is None or not self._run_points_editor(src):
-            return
-        if self._ui.confirm("¿Reconstruir el avatar con los nuevos puntos ahora?", default=True):
-            self._rebuild_image(src, previous_glb=item.path)
+            return None
+        if not self._ui.confirm("¿Reconstruir el avatar con los nuevos puntos ahora?", default=True):
+            return None
+        res = self._build_avatar(src, previous_glb=item.path)
+        return res.glb_path if res is not None else None
 
-    def _remove_avatar_points(self, item: CachedAvatar) -> None:
+    def _remove_avatar_points(self, item: CachedAvatar) -> Path | None:
         """Borra los puntos manuales y ofrece reconstruir con la detección automática."""
         src = self._resolve_source_image(item)
         if src is None:
-            return
+            return None
         if not delete_manual_points(src, self.cache_dir):
-            self._set_status("warn", "Este modelo no tenía puntos manuales guardados.")
-            return
+            self._set_status("warn", "Este avatar no tenía puntos manuales guardados.")
+            return None
         self._set_status("ok", "Puntos manuales eliminados.")
-        if self._ui.confirm("¿Reconstruir usando detección automática?", default=True):
-            self._rebuild_image(src, previous_glb=item.path)
+        if not self._ui.confirm("¿Reconstruir usando la detección automática?", default=True):
+            return None
+        res = self._build_avatar(src, previous_glb=item.path)
+        return res.glb_path if res is not None else None
 
-    def _delete_avatar(self, item: CachedAvatar) -> None:
+    def _delete_avatar(self, item: CachedAvatar) -> bool:
         """Quita el .glb del caché (y, si se pide, sus puntos manuales)."""
-        if not self._ui.confirm(f"¿Eliminar {item.path.name} del caché?", default=False):
-            return
+        if not self._ui.confirm(f"¿Eliminar {item.path.name}?", default=False):
+            return False
         rm_pts = item.has_manual_points and self._ui.confirm(
             "¿Eliminar también sus puntos manuales?", default=False
         )
@@ -318,87 +247,4 @@ class AvatarScreens(MenuBase):
         if self.settings.active_glb == item.path:
             self.settings.active_glb = None
         self._set_status("ok", f"Eliminado: {item.path.name}")
-
-    # --- 3. Importar nuevo personaje (imagen / hoja 4 vistas / .glb externo) ----------------
-
-    def action_import(self) -> None:
-        """3. Importar desde imagen / hoja de vistas o desde un .glb externo."""
-        options = [
-            MenuItem(
-                "image",
-                "Desde imagen o hoja de 4 vistas",
-                key="1",
-                hint="PNG, JPG o WEBP",
-            ),
-            MenuItem(
-                "glb",
-                "Desde archivo .glb externo",
-                key="2",
-                hint="modelo 3D ya riggeado",
-            ),
-            MenuItem("back", "Volver al menú principal", key="0"),
-        ]
-        choice, _ = self._ui.select(
-            "Importar nuevo personaje",
-            options,
-            header_boxes=[self._status_box()],
-            cancel_value="back",
-        )
-        if choice == "image":
-            self._import_image_flow()
-        elif choice == "glb":
-            self._import_external_glb_flow()
-
-    def _import_image_flow(self) -> None:
-        """Pide la imagen, deja editar puntos y construye el avatar."""
-        path = pick_image(
-            self._ui,
-            title="Importar imagen o hoja de 4 vistas",
-            intro=[
-                "Copia la imagen y pégala aquí, o escribe su ruta.",
-                "PNG, JPG o WEBP",
-            ],
-            prompt="  Ruta de la imagen: ",
-        )
-        if path is None:
-            return
-
-        wants_edit = self._ui.confirm(
-            "¿Editar puntos de referencia antes de construir?", default=False
-        )
-        if wants_edit and not self._run_points_editor(path):
-            return  # Edición cancelada: no se construye nada.
-
-        force_matting = self._ui.confirm("¿Forzar recorte de fondo con IS-Net?", default=False)
-        cached_path = compute_avatar_cache_path(path, self.cache_dir, force_matting=force_matting)
-        force = False
-        if cached_path.is_file():
-            force = self._ui.confirm("Ya existe en caché. ¿Reconstruir de nuevo?", default=False)
-
-        glb = self._rebuild_image(path, force=force, force_matting=force_matting)
-        if glb is not None and self._ui.confirm(
-            "¿Iniciar este avatar en vivo ahora?", default=False
-        ):
-            self._launch_avatar(glb)
-
-    def _import_external_glb_flow(self) -> None:
-        """Activa un .glb externo y, si se quiere, lo guarda."""
-        ext = clean_user_path(self._ui.ask_text("  Ruta al archivo .glb (Enter para volver): "))
-        if ext is None:
-            return
-        if not ext.is_file():
-            self._set_status("err", f"No se encontró: {ext}")
-            return
-        if self._ui.confirm(
-            "¿Guardar una copia en caché para tenerlo en Mis avatares?", default=True
-        ):
-            custom_name = self._ui.ask_text(f"  Nombre en caché (Enter = '{ext.stem}'): ")
-            with self._ui.busy():
-                dest = import_external_glb(ext, name=custom_name or None, cache_dir=self.cache_dir)
-            self.settings.active_glb = dest
-            self._set_status("ok", f"Guardado y activado: {dest.name}")
-        else:
-            self.settings.active_glb = ext
-            self._set_status("ok", f"Activado (externo): {ext.name}")
-        if self._ui.confirm("¿Iniciar este modelo en vivo ahora?", default=False):
-            self._launch_avatar(self.settings.active_glb)
+        return True

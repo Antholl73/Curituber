@@ -1,6 +1,7 @@
-"""Barra de progreso con tiempo restante para el render de video (menú TUI y CLI).
+"""Progreso de las tareas largas (importar personaje y generar video) en el menú y el CLI.
 
-Solo usa la stdlib: no importa ONNX, OpenCV ni nada del pipeline pesado.
+Una línea por fase con barra y tiempo restante (o reloj, si la fase no sabe cuánto le falta) y
+Esc dos veces para cancelar. Solo usa la stdlib: no importa ONNX, OpenCV ni el pipeline pesado.
 """
 
 from __future__ import annotations
@@ -10,10 +11,11 @@ import sys
 import threading
 import time
 
-from curituber.video.contracts import ProgressEvent
+from curituber.core.tasks import ProgressEvent
 
 _BAR_FULL = "█"
 _BAR_EMPTY = "░"
+_SPINNER = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
 
 
 def format_duration(seconds: float) -> str:
@@ -39,6 +41,8 @@ class StageProgressPrinter:
     - `inline=True` (terminal): la línea se reescribe en el sitio y, al cambiar de fase, queda
       un resumen `✓ [1/5] Máscaras ... · 4 min 12 s`.
     - `inline=False` (pruebas, logs, tuberías): una línea al empezar cada fase y cada 25 %.
+    - Fases sin total (`ev.indeterminate`): en vez de barra, un indicador que gira y el tiempo
+      que lleva la fase.
     """
 
     def __init__(
@@ -60,6 +64,7 @@ class StageProgressPrinter:
         self._last_bucket = -1
         self._line_open = False
         self._note = ""
+        self._spin = 0
         self._lock = threading.Lock()
 
     def _eta(self, frac: float) -> str:
@@ -104,6 +109,17 @@ class StageProgressPrinter:
                 self._note = ""
             frac = ev.fraction
             pct = int(frac * 100)
+            if ev.indeterminate:
+                if self._inline:
+                    self._spin = (self._spin + 1) % len(_SPINNER)
+                    elapsed = format_duration(time.monotonic() - self._phase_t0)
+                    tail = self._note or elapsed
+                    line = f"{self._indent}{self._phase_tag} {self._phase_label}  {_SPINNER[self._spin]}  · {tail}"
+                    self._emit_inline(line)
+                elif self._last_bucket < 0:
+                    self._last_bucket = 0
+                    self._write_line(f"{self._indent}{self._phase_tag} {self._phase_label}...")
+                return
             if self._inline:
                 bar_w = 18 if self._width < 90 else 26
                 # Un aviso (p. ej. «Esc otra vez para cancelar») ocupa el sitio del tiempo restante

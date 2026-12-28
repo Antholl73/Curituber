@@ -15,6 +15,8 @@ from typing import Literal, Protocol
 
 import numpy as np
 
+from curituber.core.tasks import ProgressEvent, TaskCancelled  # noqa: F401 - ProgressEvent se reexporta
+
 SwapMode = Literal["body", "head"]
 
 # Versión de la firma de las poses: subirla invalida solo `tracks/` (no las máscaras ni el fondo).
@@ -209,23 +211,7 @@ def clip_shots(shots: Sequence[Shot], limit: int) -> list[Shot]:
     return out
 
 
-@dataclass(frozen=True)
-class ProgressEvent:
-    """Avance de una fase del pipeline de video para barras de progreso y ETA."""
-
-    phase_index: int  # 1..phase_count
-    phase_count: int
-    phase_key: str  # "scenes", "segment", "inpaint", "pose", "occlusion", "render"
-    label: str  # Texto corto para el usuario (p. ej. "Máscaras SAM 2.1")
-    done: int
-    total: int
-
-    @property
-    def fraction(self) -> float:
-        return 0.0 if self.total <= 0 else max(0.0, min(1.0, self.done / self.total))
-
-
-class VideoCancelled(RuntimeError):
+class VideoCancelled(TaskCancelled):
     """El usuario canceló la generación del video (Esc o Ctrl+C)."""
 
 
