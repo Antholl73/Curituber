@@ -9,16 +9,19 @@ from scipy import ndimage
 from curituber.avatar.body_grid import BodyGrid
 from curituber.avatar.charts import Chart, ChartAtlas, unfold
 from curituber.avatar.finger_capsules import HandFingerMesh
-from curituber.avatar.parts import HEAD, LEGS, TORSO
+from curituber.avatar.parts import ARMS, HEAD, LEGS, TORSO
 from curituber.avatar.sculpt import Sheet
 from curituber.avatar.side_profile import SideProfile
 from curituber.avatar.surface import local_radius
 from curituber.avatar.view_align import BackAlignment
+from curituber.avatar.view_colors import match_views
 
 _TURN = (0.72, 0.90)  # |normal.x| entre los que el perfil va sustituyendo a la vista principal
-_EDGE = (0.65, 0.95)  # |normal.x| entre los que frente y espalda se mezclan en el canto
+_EDGE = (0.65, 0.95)  # Giro de la normal entre el que frente y espalda empiezan a mezclarse
 _WIDE_M = (0.02, 0.035)  # Una pieza más fina (cuerno, oreja) no se pinta con el perfil
 _EDGE_ROWS = 2.0  # Suavizado de las transiciones, en celdas
+
+LIMBS = (*ARMS, *LEGS)  # Cilindros: su canto puede mirar hacia arriba o abajo, no solo a los lados
 
 
 def _ramp(value: np.ndarray, span: tuple[float, float]) -> np.ndarray:
@@ -42,6 +45,24 @@ def bleed_colors(rgba: np.ndarray) -> np.ndarray:
     return rgba[rows, cols, :3]
 
 
+def _rim_closeness(
+    sheet: Sheet, chart: Chart, soft: float, cells: np.ndarray | None = None
+) -> np.ndarray | None:
+    """1 sobre el canto de la lámina y 0 a `soft` texels de él; None si no tiene canto.
+
+    `cells` (v,) bool limita qué celdas del canto cuentan.
+    """
+    if sheet.rim is None:
+        return None
+    rim = np.zeros(sheet.mask.shape, dtype=np.float32)
+    rim[sheet.mask] = sheet.rim if cells is None else sheet.rim & cells
+    on_rim = chart.spread(rim) > 0.5
+    if not on_rim.any():
+        return None
+    far = cv2.distanceTransform((~on_rim).astype(np.uint8), cv2.DIST_L2, 5)
+    return 1.0 - _ramp(far, (0.0, soft))
+
+
 def _toward_rim(
     turn: np.ndarray, sheet: Sheet, head: np.ndarray, chart: Chart, soft: float
 ) -> np.ndarray:
@@ -53,16 +74,12 @@ def _toward_rim(
     Solo en la cabeza (`head`, por celda): en las piernas, el perfil entero en el canto
     arrastra los trazos del contorno del dibujo de perfil.
     """
-    if sheet.rim is None:
-        return turn
-    rim = np.zeros(sheet.mask.shape, dtype=np.float32)
     # Solo el canto de los lados: el de arriba de la cabeza no mira hacia ningún perfil.
-    rim[sheet.mask] = sheet.rim & (np.abs(sheet.normals[:, 0]) > 0.5) & head[sheet.mask]
-    on_rim = chart.spread(rim) > 0.5
-    if not on_rim.any():
+    sides = (np.abs(sheet.normals[:, 0]) > 0.5) & head[sheet.mask]
+    near = _rim_closeness(sheet, chart, soft, sides)
+    if near is None:
         return turn
-    far = cv2.distanceTransform((~on_rim).astype(np.uint8), cv2.DIST_L2, 5)
-    return np.sign(turn) * np.maximum(np.abs(turn), 1.0 - _ramp(far, (0.0, soft)))
+    return np.sign(turn) * np.maximum(np.abs(turn), near)
 
 
 def _sample(image: np.ndarray, u: np.ndarray, v: np.ndarray) -> np.ndarray:
@@ -85,9 +102,16 @@ class ViewsPainter:
         """`sides` relaciona 'left'/'right' con la imagen RGBA del perfil y sus medidas."""
         self._body = body
         self._front = bleed_colors(front_rgba)
-        self._back = bleed_colors(back_rgba)
         self._alignment = alignment
-        self._sides = {name: (bleed_colors(rgba), p) for name, (rgba, p) in sides.items()}
+        # Espalda y perfiles con la luz del frente, para que no haya escalones de tono.
+        self._back, matched = match_views(
+            body,
+            self._front,
+            bleed_colors(back_rgba),
+            alignment.locate if alignment is not None else None,
+            {name: (bleed_colors(rgba), p) for name, (rgba, p) in sides.items()},
+        )
+        self._sides = {name: (matched[name], p) for name, (_, p) in sides.items()}
         self._density = front_rgba.shape[0] / body.fg.shape[0]
         self._charts = ChartAtlas()
 
@@ -117,7 +141,14 @@ class ViewsPainter:
         main, other = (back, front) if sheet.is_back or sheet.is_covered else (front, back)
         color = main
         if not sheet.is_covered:
-            color = main + (other - main) * 0.5 * _ramp(sideways, _EDGE)[:, :, None]
+            mix = _ramp(self._away(sheet, chart, soft) if sheet.part in LIMBS else sideways, _EDGE)
+            # En el canto las dos láminas pintan lo mismo (mitad frente, mitad espalda) en
+            # todas las partes. Con solo |normal.x| el canto de brazos, piernas y hombros se
+            # quedaba entre 0 y 0.4, cada lámina ponía su foto y se veía una línea recta.
+            near = _rim_closeness(sheet, chart, soft)
+            if near is not None:
+                mix = np.maximum(mix, near)
+            color = main + (other - main) * 0.5 * mix[:, :, None]
 
         # De perfil los brazos tapan el torso, así que solo sirve para cabeza y piernas.
         if self._sides and (sheet.part in (HEAD, TORSO) or sheet.part in LEGS):
@@ -162,6 +193,17 @@ class ViewsPainter:
             ox, oy = self._charts.add(rgba)
             out_uvs.append(base_xy + (ox, oy))
         return np.concatenate(out_uvs, axis=0)
+
+    def _away(self, sheet: Sheet, chart: Chart, soft: float) -> np.ndarray:
+        """Cuánto se aparta cada zona de mirar a la cámara, hacia cualquier lado (0..1).
+
+        Un brazo es un cilindro que puede ir en cualquier dirección: su canto mira hacia
+        arriba y hacia abajo, no a los lados. En cabeza y torso no se usa: lo que mira hacia
+        abajo (bajo la barbilla) no está junto al canto y no debe tomar color de la espalda.
+        """
+        away = np.zeros(sheet.mask.shape, dtype=np.float32)
+        away[sheet.mask] = np.hypot(sheet.normals[:, 0], sheet.normals[:, 1])
+        return cv2.GaussianBlur(chart.spread(away), (0, 0), soft / 2.0)
 
     def _behind(self, sheet: Sheet) -> tuple[np.ndarray, np.ndarray]:
         """Posición en la vista de espaldas de cada celda de la lámina."""

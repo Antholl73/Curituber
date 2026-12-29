@@ -22,6 +22,7 @@ from curituber.avatar.charts import unfold
 from curituber.avatar.landmarks import CharacterLayout, infer_character_layout
 from curituber.avatar.mesh_builder import RiggedCharacterMesh
 from curituber.avatar.side_profile import SideProfile
+from curituber.avatar.view_colors import light_gain
 from curituber.avatar.view_sheet import find_figures
 from curituber.core.topology import (
     LEFT_ANKLE,
@@ -537,6 +538,44 @@ def test_each_side_is_painted_with_its_own_view(
     for side, own, other in ((1.0, RED, YELLOW), (-1.0, YELLOW, RED)):
         assert _share(avatar, _temple(avatar[0], side), own) > 0.7
         assert _share(avatar, _temple(avatar[0], side), other) == 0.0
+
+
+def test_both_faces_of_arms_and_legs_paint_the_same_where_they_meet(
+    avatar: tuple[RiggedCharacterMesh, np.ndarray],
+) -> None:
+    """Fuera de la cabeza también: si no, se ve una línea recta clara/oscura en el canto."""
+    mesh = avatar[0]
+    neck = _layout(_found()["front"]).to_world_xy(0.5, 92 / H)[1]
+    rim = np.flatnonzero((mesh.normals[:, 2] == 0.0) & (mesh.positions[:, 1] < neck))
+    # Cada punto del canto está dos veces, una por cara: se emparejan por posición.
+    keys = np.round(mesh.positions[rim] * 1e5).astype(np.int64)
+    order = np.lexsort(keys.T[::-1])
+    keys, rim = keys[order], rim[order]
+    pair = np.all(keys[1:] == keys[:-1], axis=1)
+    first, second = rim[:-1][pair], rim[1:][pair]
+    assert len(first) > 50
+    gap = np.abs(_colors(avatar, first) - _colors(avatar, second)).max(axis=1)
+    assert np.percentile(gap, 90) < 12
+
+
+def test_a_darker_back_view_takes_the_light_of_the_front() -> None:
+    """Cada vista sale con su exposición: la espalda se iguala al frente si es lo mismo."""
+    darker = tuple(round(0.85 * c) for c in BLUE)
+    found = {**_found(), "back": _standing(BACK, darker)}
+    avatar = _build(align_views(found))
+    back = avatar[0].normals[:, 2] < -0.85
+    assert np.abs(_colors(avatar, back).mean(axis=0) - BLUE).max() < 10
+
+
+def test_views_are_only_matched_when_their_estimates_agree() -> None:
+    rng = np.random.default_rng(3)
+    front = rng.uniform(40, 220, (200, 3)).astype(np.float32)
+    assert light_gain([(front, front * 0.9)] * 3) == pytest.approx(1 / 0.9, rel=1e-3)
+    # Cada parte dice una cosa: las parejas no muestran lo mismo y no se toca la vista.
+    assert light_gain([(front, front * k) for k in (0.6, 1.0, 1.4)]) == 1.0
+    # Otro matiz no es otra exposición: un rojo no se iguala a un azul.
+    reds = np.array([200.0, 60.0, 60.0]) + rng.uniform(-10, 10, (200, 3))
+    assert light_gain([(reds, reds[:, ::-1] * 0.9)] * 3) == 1.0
 
 
 def test_the_back_view_is_matched_bone_by_bone() -> None:
