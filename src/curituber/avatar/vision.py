@@ -50,6 +50,9 @@ from curituber.avatar.view_sheet import Crop, find_figures
 
 _IMAGENET_MEAN = np.array([0.485, 0.456, 0.406], dtype=np.float32)
 _IMAGENET_STD = np.array([0.229, 0.224, 0.225], dtype=np.float32)
+# Solape mínimo entre la silueta del frente y la de una espalda reflejada (espaldas reales:
+# 0,76–0,99; perfiles: 0,33–0,62), para no tomar por espalda una vista de 3/4.
+_MIRROR_MATCH = 0.70
 
 
 @dataclass(frozen=True)
@@ -98,6 +101,31 @@ def _front_face_score(cut: _Cutout) -> float:
     if cut.pose is not None:
         pose_conf = float(cut.pose[[0, 1, 2, 5, 6, 11, 12], 2].mean())
     return detail + 45.0 * pose_conf
+
+
+def _silhouette(alpha: np.ndarray, height: int = 160) -> np.ndarray:
+    """Silueta recortada a su caja y llevada a una altura fija sin deformarla."""
+    mask = (alpha >= 0.35).astype(np.uint8) * 255
+    ys, xs = np.nonzero(mask)
+    if len(xs) == 0:
+        return np.zeros((height, 1), dtype=bool)
+    mask = mask[ys.min() : ys.max() + 1, xs.min() : xs.max() + 1]
+    width = max(1, round(mask.shape[1] * height / mask.shape[0]))
+    return cv2.resize(mask, (width, height), interpolation=cv2.INTER_AREA) >= 128
+
+
+def _mirror_overlap(front: np.ndarray, other: np.ndarray) -> float:
+    """Cuánto coincide la silueta del frente con la de otra figura reflejada (1 = idénticas).
+
+    Una espalda es el frente visto en espejo; un perfil o una vista de 3/4 sale más estrecha.
+    """
+    a, b = _silhouette(front), _silhouette(other)[:, ::-1]
+    width = max(a.shape[1], b.shape[1])
+    placed = np.zeros((2, a.shape[0], width), dtype=bool)
+    for layer, mask in zip(placed, (a, b)):
+        left = (width - mask.shape[1]) // 2
+        layer[:, left : left + mask.shape[1]] = mask
+    return float((placed[0] & placed[1]).sum() / max(1, (placed[0] | placed[1]).sum()))
 
 
 def _profile_faces_left(cut: _Cutout) -> bool:
@@ -177,6 +205,17 @@ def _classify_sheet_cuts(cuts: list[_Cutout]) -> dict[str, _Cutout]:
             resolved[a], resolved[b] = (
                 ("left", "right") if _profile_faces_left(cuts[a]) else ("right", "left")
             )
+
+    # En espaldas con mucho detalle (armaduras, robots) RTMPose ve cara en la nuca y la da por
+    # frente, con los hombros como de frente. Si la hoja tiene perfiles y ninguna espalda, el otro
+    # "frente" cuya silueta es la del frente en espejo es la espalda, en vez de perderse. El frente
+    # sigue siendo el primero de la hoja, como antes.
+    fronts = [i for i, k in enumerate(resolved) if k == "front"]
+    if "back" not in resolved and any(k in ("left", "right") for k in resolved) and len(fronts) > 1:
+        overlap = {i: _mirror_overlap(cuts[fronts[0]].alpha, cuts[i].alpha) for i in fronts[1:]}
+        best = max(overlap, key=overlap.__getitem__)
+        if overlap[best] >= _MIRROR_MATCH:
+            resolved[best] = "back"
 
     found: dict[str, _Cutout] = {}
     for cut, kind in zip(cuts, resolved):
