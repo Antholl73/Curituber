@@ -57,14 +57,7 @@ _COCO_TO_POSE = (
     LEFT_ANKLE,
     RIGHT_ANKLE,
 )
-_BONES = (
-    (LEFT_EAR, RIGHT_EAR),
-    (LEFT_SHOULDER, RIGHT_SHOULDER),
-    (LEFT_HIP, RIGHT_HIP),
-    (LEFT_SHOULDER, LEFT_HIP),
-    (RIGHT_SHOULDER, RIGHT_HIP),
-    (LEFT_SHOULDER, RIGHT_HIP),
-    (RIGHT_SHOULDER, LEFT_HIP),
+_LIMB_BONES = (
     (LEFT_SHOULDER, LEFT_ELBOW),
     (LEFT_ELBOW, LEFT_WRIST),
     (RIGHT_SHOULDER, RIGHT_ELBOW),
@@ -73,6 +66,16 @@ _BONES = (
     (LEFT_KNEE, LEFT_ANKLE),
     (RIGHT_HIP, RIGHT_KNEE),
     (RIGHT_KNEE, RIGHT_ANKLE),
+)
+_BONES = (
+    (LEFT_EAR, RIGHT_EAR),
+    (LEFT_SHOULDER, RIGHT_SHOULDER),
+    (LEFT_HIP, RIGHT_HIP),
+    (LEFT_SHOULDER, LEFT_HIP),
+    (RIGHT_SHOULDER, RIGHT_HIP),
+    (LEFT_SHOULDER, RIGHT_HIP),
+    (RIGHT_SHOULDER, LEFT_HIP),
+    *_LIMB_BONES,
 )
 _FACE = (NOSE, LEFT_EYE, RIGHT_EYE, LEFT_EAR, RIGHT_EAR)
 _COCO_MIRROR = [0, 2, 1, 4, 3, 6, 5, 8, 7, 10, 9, 12, 11, 14, 13, 16, 15]
@@ -172,3 +175,18 @@ def bone_pixels(points: np.ndarray | None, shape: tuple[int, int]) -> np.ndarray
                 samples.append(points[a, :2] + t * (points[b, :2] - points[a, :2]))
     pixels = np.rint(np.concatenate(samples) * (w - 1, h - 1)).astype(int)
     return np.clip(pixels, 0, (w - 1, h - 1))
+
+
+def limb_segments(
+    points: np.ndarray | None, shape: tuple[int, int]
+) -> list[tuple[np.ndarray, np.ndarray]]:
+    """Huesos de brazos y piernas detectados, como (inicio, fin) en píxeles (x, y)."""
+    if points is None:
+        return []
+    h, w = shape
+    scale = np.array([w - 1, h - 1], dtype=np.float64)
+    return [
+        (points[a, :2] * scale, points[b, :2] * scale)
+        for a, b in _LIMB_BONES
+        if min(points[a, 2], points[b, 2]) >= MIN_CONFIDENCE
+    ]

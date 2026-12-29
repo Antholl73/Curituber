@@ -123,6 +123,44 @@ def test_white_eyes_inside_the_head_are_kept_but_body_gaps_stay_open() -> None:
     assert repair_interior(rgb, alpha, flat_background_color(rgb), bones)[46, 86] < 0.1
 
 
+def _arm_holding_a_stick() -> tuple[np.ndarray, np.ndarray, list[tuple[np.ndarray, np.ndarray]]]:
+    """Brazo gris con un brillo blanco dentro y un palo agarrado al lado; y el hueso del brazo.
+
+    El brillo y el hueco entre brazo y palo son del color del fondo y están encerrados.
+    """
+    rgb = np.full((200, 200, 3), 255, dtype=np.uint8)
+    rgb[20:180, 30:71] = 90  # Brazo, con el hueso en x = 50
+    rgb[20:180, 81:87] = 60  # Palo
+    rgb[20:30, 71:81] = 60  # Arriba y abajo, el palo toca el brazo
+    rgb[166:180, 71:81] = 60
+    rgb[150:190, 140:195] = 40  # Otra parte del cuerpo, lejos
+    alpha = (rgb.min(axis=2) < 200).astype(np.float32)
+    rgb[60:140, 34:45] = 255  # Brillo dentro del brazo, a un lado del hueso
+    alpha[60:140, 34:45] = 0.02
+    return rgb, alpha, [(np.array([50.0, 25.0]), np.array([50.0, 175.0]))]
+
+
+def test_a_highlight_inside_an_arm_is_kept_but_the_gap_beside_it_stays_open() -> None:
+    """Un brillo del color del fondo dentro del brazo es brazo: abierto, el brazo sale pellizcado."""
+    rgb, alpha, limbs = _arm_holding_a_stick()
+    background = flat_background_color(rgb)
+    fixed = repair_interior(rgb, alpha, background, NO_BONES, limbs=limbs)
+    assert fixed[100, 39] == 1.0
+    assert fixed[100, 76] < 0.1, "el hueco entre el brazo y el palo no es del brazo"
+    assert repair_interior(rgb, alpha, background, NO_BONES)[100, 39] < 0.1
+
+
+def test_limbs_come_from_confident_arm_and_leg_joints() -> None:
+    pose = _keypoints()
+    limbs = reference_pose.limb_segments(pose, (200, 100))
+    assert len(limbs) == 8
+    start, _ = limbs[0]
+    assert np.allclose(start, pose[LEFT_SHOULDER, :2] * (99, 199))
+    pose[LEFT_KNEE, 2] = 0.0
+    assert len(reference_pose.limb_segments(pose, (200, 100))) == 6
+    assert reference_pose.limb_segments(None, (200, 100)) == []
+
+
 def test_head_box_needs_a_face_above_the_shoulders() -> None:
     _, alpha, pose = _face_on_white()
     assert reference_pose.head_box(None, alpha.shape) is None
