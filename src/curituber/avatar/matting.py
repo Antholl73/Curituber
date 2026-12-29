@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from pathlib import Path
 
 import cv2
@@ -15,6 +16,11 @@ _SOLID = 0.35
 _FLAT_BORDER_FRAC = 0.85  # Fracción del borde con el mismo color para tratar el fondo como liso
 _FLAT_TOLERANCE = 10  # Diferencia máxima por canal (0..255) contra el color del fondo
 _MIN_GAP = 1e-4  # Huecos menores (fracción de la imagen) se rellenan siempre
+_LIMB_SPAN = (0.08, 0.92)  # Tramo del hueso que se corta: lejos de las articulaciones
+_LIMB_SYMMETRY = 1.25  # Cuánto más ancho puede ser un lado del miembro que el otro
+_LIMB_SHARE = 0.95  # Parte de un hueco que debe caer dentro del miembro para ser suyo
+
+Segment = tuple[np.ndarray, np.ndarray]  # Hueso (inicio, fin) en píxeles (x, y)
 
 
 def has_usable_alpha(rgba: np.ndarray) -> bool:
@@ -141,13 +147,15 @@ def repair_interior(
     bone_points: np.ndarray,
     *,
     head: tuple[int, int, int, int] | None = None,
+    limbs: Sequence[Segment] = (),
 ) -> np.ndarray:
     """Deja opaco el interior y, con fondo liso, recupera zonas borradas por parecérsele.
 
     Un hueco del color del fondo es ambiguo: puede ser una placa blanca o el espacio entre
-    el brazo y el cuerpo. Se rellena si el modelo dudaba, si un hueso (x, y) lo atraviesa o
-    si cae entero dentro de `head` (x0, y0, x1, y1): en la cabeza son ojos, dientes o brillos,
-    y dejarlos abiertos hunde la cara al darle volumen.
+    el brazo y el cuerpo. Se rellena si el modelo dudaba, si un hueso (x, y) lo atraviesa, si
+    cae dentro del grosor de un brazo o pierna (`limbs`, ver `limb_holes`) o si cae entero dentro
+    de `head` (x0, y0, x1, y1): en la cabeza son ojos, dientes o brillos, y dejarlos abiertos
+    hunde la cara al darle volumen.
     """
     radius = max(2, int(round(0.008 * max(alpha.shape))))
     kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * radius + 1, 2 * radius + 1))
@@ -169,6 +177,9 @@ def repair_interior(
             owned[regions[bone_points[:, 1], bone_points[:, 0]]] = True
         if head is not None:
             owned[1:] |= _inside_box(ndimage.find_objects(regions, count), head)
+        if limbs:
+            within = limb_holes(solid > 0, limbs)
+            owned[1:] |= ndimage.mean(within, regions, np.arange(1, count + 1)) >= _LIMB_SHARE
         rim = np.concatenate([regions[0], regions[-1], regions[:, 0], regions[:, -1]])
         is_outside = np.zeros(count + 1, dtype=bool)
         is_outside[rim] = True
@@ -176,6 +187,60 @@ def repair_interior(
         gap[0] = False
         inside &= ~gap[regions]
     return np.where(inside, 1.0, repaired).astype(np.float32)
+
+
+def limb_holes(solid: np.ndarray, limbs: Sequence[Segment]) -> np.ndarray:
+    """Píxeles de los huecos que quedan dentro de un brazo o una pierna.
+
+    Un brazo es casi simétrico respecto a su hueso. En cada corte perpendicular al hueso se busca
+    el borde exterior de cada lado saltando huecos estrechos: si el lado con hueco acaba a la
+    misma distancia que el opuesto, el hueco está dentro del miembro (un brillo del color del
+    fondo). Si es el espacio entre el brazo y el cuerpo, ese lado sigue por el torso y acaba
+    mucho más lejos.
+    """
+    marked = np.zeros(solid.shape, dtype=np.uint8)
+    for start, end in limbs:
+        axis = end - start
+        length = float(np.hypot(*axis))
+        if length < 8:
+            continue
+        normal = np.array([-axis[1], axis[0]]) / length
+        gap = max(3, round(0.25 * length))  # Más ancho que cualquier hueco dentro del miembro
+        reach = np.arange(int(0.6 * length) + gap)[None, :, None]
+        cuts = max(2, round((_LIMB_SPAN[1] - _LIMB_SPAN[0]) * length))  # Uno por píxel de hueso
+        along = start + np.linspace(*_LIMB_SPAN, cuts)[:, None, None] * axis
+        sides = [_cut_edges(solid, along + sign * reach * normal, gap) for sign in (1, -1)]
+        for (pixels, first, outer), (_, _, other) in (sides, sides[::-1]):
+            holed = (outer > first) & (other > 0) & (outer <= _LIMB_SYMMETRY * other)
+            for k in np.flatnonzero(holed):
+                xs, ys = pixels[k, first[k] : outer[k]].T
+                marked[ys, xs] = 1
+    return cv2.dilate(marked, np.ones((3, 3), dtype=np.uint8)) > 0
+
+
+def _cut_edges(
+    solid: np.ndarray, points: np.ndarray, gap: int
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Píxeles de cada corte, su primer píxel sin personaje y su borde exterior.
+
+    El borde exterior es el primer píxel tras el que vienen `gap` seguidos sin personaje
+    (-1 si no está al alcance del corte).
+    """
+    h, w = solid.shape
+    pixels = np.rint(points).astype(int)
+    xs, ys = pixels[..., 0], pixels[..., 1]
+    in_image = (xs >= 0) & (xs < w) & (ys >= 0) & (ys < h)
+    empty = ~(solid[ys.clip(0, h - 1), xs.clip(0, w - 1)] & in_image)
+    first = np.where(empty.any(axis=1), empty.argmax(axis=1), empty.shape[1])
+    outer = np.full(len(empty), -1)
+    window = np.ones(gap, dtype=int)
+    for k, row in enumerate(empty):
+        if first[k] + gap > len(row):
+            continue
+        runs = np.flatnonzero(np.convolve(row[first[k] :], window, "valid") == gap)
+        if len(runs):
+            outer[k] = first[k] + runs[0]
+    return pixels, first, outer
 
 
 def _inside_box(
