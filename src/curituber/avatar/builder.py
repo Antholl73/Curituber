@@ -53,8 +53,11 @@ _NO_MOUTH_NOTE = (
 
 
 def _face_notes(face: DetectedFaceFeatures) -> list[str]:
-    """Avisos del rostro que se guardan en el .glb y se muestran al importar."""
-    return [] if face.has_mouth else [_NO_MOUTH_NOTE]
+    """Avisos del rostro que se guardan en el .glb y se muestran al importar.
+
+    Una boca quitada a mano en el editor no se avisa: es justo lo que se pidió.
+    """
+    return [] if face.has_mouth or face.mouth.source == "manual" else [_NO_MOUTH_NOTE]
 
 
 def find_points(image: Path, *, models_dir: Path | None = None) -> ManualPoints:

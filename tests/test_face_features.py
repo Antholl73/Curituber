@@ -159,6 +159,21 @@ def test_face_editor_mode_overrides_mouth_and_glb_skips_absent_jaw(tmp_path: Pat
     assert np.allclose(mats[jaw_idx], np.eye(4, dtype=np.float32), atol=1e-4)
 
 
+def test_a_mouth_removed_in_the_editor_is_not_warned_about() -> None:
+    """El aviso de boca es para quien no la marcó; quitarla a mano es una decisión, no un fallo."""
+    from curituber.avatar.builder import _face_notes
+
+    rgb, alpha, pose = _draw_character(mouth=False)
+    layout = infer_character_layout(alpha, pose)
+    missed = detect_face_features(rgb, alpha, layout, pose_keypoints=pose)
+    removed = detect_face_features(
+        rgb, alpha, layout, pose_keypoints=pose, manual_face={"mouth": None}
+    )
+    assert not missed.has_mouth and not removed.has_mouth
+    assert len(_face_notes(missed)) == 1
+    assert _face_notes(removed) == []
+
+
 def test_face_mode_works_when_mouth_was_saved_as_absent() -> None:
     """Regresión: con `boca=None` guardado, entrar al modo Cara fallaba con KeyError."""
     from curituber.app.points_editor import _render_view
