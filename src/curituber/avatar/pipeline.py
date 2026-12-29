@@ -36,7 +36,7 @@ from curituber.core.tasks import (
     run_worker_process,
 )
 
-PIPELINE_VERSION = "oneshot-v29"
+PIPELINE_VERSION = "oneshot-v31"
 
 # Fases de la importación en el orden en que `builder.convert_image` las avisa.
 IMPORT_STAGES: tuple[tuple[str, str], ...] = (
