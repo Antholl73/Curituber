@@ -21,13 +21,37 @@
 
 ## Instalación rápida
 
-### Windows 10 / 11 (PowerShell)
+### Windows 10 / 11
 
-```powershell
-irm https://raw.githubusercontent.com/Antholl73/Curituber/main/scripts/install.ps1 | iex
-```
+> [!IMPORTANT]
+> Abre PowerShell **como administrador**. Si no, la ventana puede cerrarse sola a mitad de la instalación sin mostrar ningún mensaje.
 
-> También puedes bajar el proyecto como ZIP (_Code → Download ZIP_) y hacer **doble clic en `scripts\menu.bat`**. El instalador crea un acceso directo **Curituber** en el Escritorio.
+1. **Abre PowerShell como administrador:**
+   - Pulsa **Win + X** y elige **Terminal (Administrador)** (en Windows 10: **Windows PowerShell (Administrador)**).
+   - O escribe `PowerShell` en el menú Inicio, haz clic derecho sobre él y elige **Ejecutar como administrador**.
+   - Cuando Windows pregunte _«¿Quieres permitir que esta aplicación haga cambios en el dispositivo?»_, pulsa **Sí**. El título de la ventana debe empezar por **Administrador:**.
+2. **Copia este comando, pégalo en esa ventana** (clic derecho o `Ctrl + V`) y pulsa **Enter**:
+
+   ```powershell
+   Set-ExecutionPolicy Bypass -Scope Process -Force; irm https://raw.githubusercontent.com/Antholl73/Curituber/main/scripts/install.ps1 | iex
+   ```
+
+3. **Espera a que termine** (unos minutos la primera vez): instala `uv`, Python 3.12, las dependencias y, si falta, Visual C++. Acaba con **`[OK] Curituber instalado correctamente`** y un acceso directo **Curituber** en el Escritorio.
+
+Después, abre Curituber con ese acceso directo (o con `scripts\menu.bat`); para usarlo **ya no hace falta** el administrador. Para el modo video instala también `ffmpeg`: `winget install --id Gyan.FFmpeg -e`.
+
+<details>
+<summary><strong>Qué hace el comando, otras formas de instalar y problemas frecuentes en Windows</strong></summary>
+
+- **`Set-ExecutionPolicy Bypass -Scope Process`** solo afecta a esa ventana: deja que se ejecute el instalador de `uv`, que Windows bloquea con su configuración de serie, sin cambiar nada de tu PC. Al cerrar la ventana todo vuelve a como estaba.
+- **Dónde se instala:** en `C:\Users\<tu usuario>\Curituber`. Para elegir otra carpeta, ejecuta antes `$env:CURITUBER_DIR = "D:\Curituber"` en la misma ventana. Con `$env:CURITUBER_CUDA = "1"` instala además el soporte de gráfica NVIDIA (también se puede activar después desde el menú).
+- **Sin comandos (ZIP):** en GitHub, _Code → Download ZIP_. Descomprímelo en una carpeta tuya, por ejemplo `C:\Users\<tu usuario>\Curituber` (evita `Archivos de programa` y las carpetas sincronizadas con OneDrive), y haz **doble clic en `scripts\menu.bat`**: la primera vez instala todo solo. Si Windows muestra un aviso de seguridad al abrirlo, elige _Ejecutar_ (o _Más información → Ejecutar de todas formas_), y si pide permiso para instalar Visual C++, acepta.
+- **La ventana se cierra sola:** no se abrió como administrador o se pegó solo la parte de `irm`. Repite los pasos 1 y 2 con el comando completo.
+- **`irm` o `Set-ExecutionPolicy` «no se reconoce como un comando»:** estás en el Símbolo del sistema (CMD), no en PowerShell. Abre una pestaña de PowerShell en la Terminal o usa **Windows PowerShell (Administrador)**.
+- **Tu usuario no es administrador** y Windows pide la contraseña de otra cuenta: Curituber se instalaría en la carpeta de esa otra cuenta. En ese caso usa el ZIP.
+- **Algo falla a mitad:** el mensaje en rojo dice en qué paso. Volver a ejecutar el comando es seguro: reutiliza lo que ya se descargó.
+
+</details>
 
 ### Linux / macOS (Apple Silicon)
 
@@ -43,12 +67,14 @@ sudo apt install libportaudio2 libgl1 libegl1 libgles2 libglib2.0-0 ffmpeg  # Ub
 sudo dnf install portaudio mesa-libGL mesa-libEGL mesa-libGLES ffmpeg       # Fedora
 ```
 
+El instalador deja el proyecto en `~/Curituber` y crea el comando `curituber` en `~/.local/bin`.
+
 <details>
 <summary><strong>Requisitos, instalación manual y gráfica NVIDIA</strong></summary>
 
 ### Requisitos
 
-- **Python 3.12** (lo instala `uv`), **OpenGL 3.3**, **webcam** y ~2 GB libres para el entorno y los modelos de IA (se descargan la primera vez).
+- **Python 3.12** (lo instala `uv`), **OpenGL 3.3**, **webcam** y ~2 GB libres para el entorno y los modelos de IA (se descargan la primera vez; más si activas la gráfica NVIDIA con CUDA).
 - **`ffmpeg`** para el modo video: en Windows `winget install --id Gyan.FFmpeg -e`, en macOS `brew install ffmpeg`.
 - **Windows:** 64 bits y [Visual C++ Redistributable x64](https://aka.ms/vs/17/release/vc_redist.x64.exe) (`install.ps1` lo instala si falta).
 - **macOS:** Apple Silicon (M1+) y macOS 15+. Da permiso de cámara y micrófono a tu terminal en _Ajustes del Sistema → Privacidad y seguridad_.
@@ -81,27 +107,33 @@ uv sync --no-group cpu --extra gpu    # Usa el CUDA 13 + cuDNN 9 que ya tienes i
 
 ## Cómo se usa
 
-Abre el menú con el acceso directo del Escritorio, `./scripts/menu.sh`, `scripts\menu.bat` o `curituber`. Todas las pantallas funcionan igual: **↑/↓** para moverte, **Enter** para elegir, **←/→** para cambiar un valor, la **tecla entre corchetes** como atajo y **Esc** para volver.
+Abre el menú con el acceso directo del Escritorio, `./scripts/menu.sh`, `scripts\menu.bat` o `curituber`. Todas las pantallas funcionan igual: **↑/↓** para moverte, **Enter** para elegir, **←/→** para cambiar un valor, la **tecla entre corchetes** como atajo y **Esc** para volver. A la derecha del menú gira tu avatar activo: nítido en terminales que muestran imágenes (Kitty, Ghostty, WezTerm o foot) y con bloques de color en las demás, incluida la de Windows.
 
-|           Menú principal con vista previa 3D           |                  Importar pegando o escribiendo la ruta                   |
-| :----------------------------------------------------: | :-----------------------------------------------------------------------: |
-| ![Menú interactivo de Curituber](docs/images/menu.png) | ![Pantalla de importación con vista previa](docs/images/image_import.png) |
+![Menú principal de Curituber con el avatar activo girando](docs/images/menu.png)
 
-| Menú                       | Para qué                                                                         |
-| :------------------------- | :------------------------------------------------------------------------------- |
-| **`[1]` Avatar en vivo**   | Mover el avatar activo con la cámara.                                             |
+| Menú                          | Para qué                                                                        |
+| :---------------------------- | :------------------------------------------------------------------------------ |
+| **`[1]` Avatar en vivo**      | Mover el avatar activo con la cámara.                                           |
 | **`[2]` Reemplazar en video** | Cambiar personajes de un clip por tus avatares (ver [Modo video](#modo-video)). |
-| **`[3]` Mis avatares**     | Elegir el activo, editar sus puntos, reconstruirlo o borrarlo.                    |
-| **`[4]` Importar personaje** | Crear un avatar desde una imagen, una hoja de 4 vistas o un `.glb`.             |
-| **`[5]` Cámara y vista**   | Cámara, encuadre, fondo, seguimiento y cámara virtual del modo en vivo.           |
-| **`[6]` OBS y cámara virtual** | Pasos y comandos listos para copiar según tu sistema.                        |
-| **`[7]` Gráfica y modelos IA** | Activar la NVIDIA y descargar modelos.                                       |
+| **`[3]` Mis avatares**        | Elegir el activo, editar sus puntos, reconstruirlo o borrarlo.                  |
+| **`[4]` Importar personaje**  | Crear un avatar desde una imagen, una hoja de 4 vistas o un `.glb`.             |
+| **`[5]` Cámara y vista**      | Cámara, encuadre, fondo, seguimiento y cámara virtual del modo en vivo.         |
+| **`[6]` OBS y cámara virtual** | Pasos y comandos listos para copiar según tu sistema.                          |
+| **`[7]` Gráfica y modelos IA** | Activar la NVIDIA y descargar modelos.                                         |
 
 ### Crear tu avatar (`[4]`)
 
-1. **Elegir imagen:** pega o escribe la ruta de un PNG, JPG o WEBP. Si quieres una hoja de 4 vistas y no la tienes, **`[p]`** te da prompts listos para pedírsela a una IA.
+1. **Elegir imagen:** pega la imagen copiada o escribe su ruta (PNG, JPG o WEBP; **Tab** completa la ruta). Al lado ves una vista previa. Si quieres una hoja de 4 vistas y no la tienes, **`[p]`** te da prompts listos para pedírsela a una IA.
 2. **Editar puntos** (opcional): corrige articulaciones, dedos, ojos o boca. En la ventana, **`M`** cambia de modo.
 3. **Crear avatar 3D:** la barra muestra cada fase y **Esc dos veces** cancela sin dejar nada a medias. Al terminar ves el resultado y sus avisos, y **`[a]`** lo abre en vivo.
+
+En **Opciones** puedes forzar el recorte de fondo con IA (**`[4]`**) o reconstruir un avatar que ya existe (**`[5]`**), y en **`[6]`** traer un `.glb` ya riggeado.
+
+|                       Elegir imagen (pegar o escribir la ruta)                       |                          Avatar creado, con sus avisos                           |
+| :----------------------------------------------------------------------------------: | :------------------------------------------------------------------------------: |
+| ![Elegir imagen con vista previa de la hoja de 4 vistas](docs/images/image_import.png) | ![Pantalla de importar con el avatar ya creado](docs/images/import_result.png) |
+
+**Editor de puntos:** arrastra cada punto con el ratón; la rueda (o `+`/`-`) hace zoom, **Espacio + arrastrar** o las flechas mueven la vista, **`R`** la centra y **Enter** guarda. Con clic derecho marcas un punto como oculto (o un ojo o la boca como ausentes).
 
 |                                     Cuerpo                                     |                              Cara (ojos y boca)                              |
 | :----------------------------------------------------------------------------: | :--------------------------------------------------------------------------: |
@@ -115,16 +147,16 @@ Abre el menú con el acceso directo del Escritorio, `./scripts/menu.sh`, `script
 
 Pulsa **`C`** mirando al frente para calibrar tu postura neutra.
 
-|           Tecla           | Acción                                                      |
-| :-----------------------: | :---------------------------------------------------------- |
-|          **`C`**          | Calibrar postura neutra (centro, hombros y cabeza)          |
+|           Tecla           | Acción                                                         |
+| :-----------------------: | :------------------------------------------------------------- |
+|          **`C`**          | Calibrar postura neutra (centro, hombros y cabeza)             |
 |          **`F`**          | Cambiar encuadre (automático → stream → medio cuerpo → entero) |
-|          **`B`**          | Fondo de la ventana (transparente → verde → oscuro)         |
-|          **`V`**          | Mostrar u ocultar la cámara en una esquina (PIP)            |
-|          **`O`**          | Fondo de la cámara virtual (verde → oscuro → azul)          |
-|     **`1`–`9` / `0`**     | Cambiar al avatar `1`–`9` de tu caché o al maniquí (`0`)    |
-| **`N` / `]` · `P` / `[`** | Siguiente o anterior avatar                                 |
-|      **`Q` / `Esc`**      | Volver al menú                                              |
+|          **`B`**          | Fondo de la ventana (transparente → verde → oscuro)            |
+|          **`V`**          | Mostrar u ocultar la cámara en una esquina (PIP)               |
+|          **`O`**          | Fondo de la cámara virtual (verde → oscuro → azul)             |
+|     **`1`–`9` / `0`**     | Cambiar al avatar `1`–`9` de tu caché o al maniquí (`0`)       |
+| **`N` / `]` · `P` / `[`** | Siguiente o anterior avatar                                    |
+|      **`Q` / `Esc`**      | Volver al menú                                                 |
 
 Desde fuera de la ventana (atajos globales o `--headless`): `curituber switch 2` (o `0`, `next`, `prev` o un nombre).
 
@@ -139,17 +171,19 @@ Reemplaza personajes de un clip corto (mejor de menos de 30 s) por tus avatares,
 3. **Vista previa rápida** (opcional): genera solo los primeros 5 s para comprobar el resultado.
 4. **Generar video:** antes de empezar ves el tiempo estimado; luego, una barra por fase con lo que falta. **Esc dos veces** o **Ctrl+C** cancela, y lo ya calculado queda guardado. **`[a]`** abre el MP4.
 
-| En el selector                 | Acción                                      |
-| :----------------------------- | :------------------------------------------ |
-| **Clic izquierdo / derecho**   | Marcar el personaje / excluir una zona      |
-| **Espacio · ←/→ · rueda**      | Reproducir · avanzar frames (Shift: rápido) |
-| **↑/↓**                        | Plano anterior / siguiente                  |
-| **`N` · `Tab` · `Supr`**       | Otro personaje · cambiar de personaje · quitarlo |
-| **`M` · `A`**                  | Cuerpo o cabeza · cambiar de avatar         |
-| **`Z` · `S`**                  | Deshacer · vaciar el plano                  |
-| **Enter · Esc dos veces**      | Guardar la selección · salir sin guardar    |
+![Pantalla del modo video con sus pasos y opciones](docs/images/video_menu.png)
 
-En **Opciones** eliges si se borra al personaje original del fondo, si se respetan las **oclusiones** (lo que pasa por delante) y, en **Más opciones**, los pasos de análisis (más rápido o más preciso), el tinte de la escena, el margen de tamaño y el lip-sync con el audio.
+| En el selector               | Acción                                                     |
+| :--------------------------- | :--------------------------------------------------------- |
+| **Clic izquierdo / derecho** | Marcar el personaje / excluir una zona                     |
+| **Espacio · ←/→ · rueda**    | Reproducir · avanzar frames (Shift: rápido)                |
+| **↑/↓**                      | Plano anterior / siguiente                                 |
+| **`N` · `Tab` · `Supr`**     | Otro personaje · cambiar de personaje · quitarlo           |
+| **`M` · `A` · `1`–`9`**      | Cuerpo o cabeza · siguiente avatar · avatar de ese número  |
+| **`Z` · `S`**                | Deshacer · vaciar el plano                                 |
+| **Enter · Esc dos veces**    | Guardar la selección · salir sin guardar                   |
+
+En **Opciones** eliges el **modo** (cuerpo o cabeza), si se borra al personaje original del **fondo** y si se respetan las **oclusiones** (lo que pasa por delante). En **Más opciones** están el archivo de salida, los pasos de análisis (más rápido o más preciso), el tinte de la escena, el margen de tamaño y el lip-sync con el audio.
 
 > Lo pesado (máscaras, fondo y poses) se guarda por clip: cambiar después de avatar o de modo solo repite la composición, en segundos. Con la gráfica activada (`[7]`), todo va varias veces más rápido.
 
@@ -185,12 +219,16 @@ curituber swap-video clip.mp4 --select --preview 5                    # Solo los
 curituber download-models                                             # Descargar los modelos de IA
 ```
 
+En Windows, si el comando `curituber` no existe, usa `.venv\Scripts\curituber.exe` dentro de la carpeta de Curituber.
+
 <details>
 <summary><strong>Problemas frecuentes y desarrollo</strong></summary>
 
 - **Algo falla en el menú:** la pantalla de error explica la causa y deja copiar el informe completo para consultarlo con una IA (también queda en `cache/logs/ultimo_error.txt`; en el CLI añade `--debug`).
+- **La instalación en Windows se cierra o falla:** mira [los problemas frecuentes de Windows](#windows-10--11).
 - **`No se pudo abrir la cámara`:** cierra otras apps que usen la webcam o elige otra en `[5] → Cámara` (`--device 1` en el CLI). En Linux comprueba que tu usuario está en el grupo `video`; en Windows y macOS, los permisos de cámara.
 - **Falta `PortAudio` o `libGLESv2.so.2` (Linux):** instala los paquetes de tu distribución de la [Instalación rápida](#linux--macos-apple-silicon).
+- **El avatar del menú no se ve o sale con bloques:** tu terminal no muestra imágenes. Funciona igual; `CURITUBER_PREVIEW=off` lo oculta y `CURITUBER_PREVIEW=kitty`, `sixel` o `truecolor` fuerza un modo.
 - **Modelos y caché:** los modelos van en `models/` (`CURITUBER_MODELS_DIR`) y los avatares y videos procesados en `cache/` (`CURITUBER_CACHE_DIR`).
 - **Pruebas y estilo:**
   ```bash

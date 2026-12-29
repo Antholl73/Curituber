@@ -122,12 +122,26 @@ function Ensure-Uv {
         return
     }
     Write-Step "Instalando uv (gestor de Python y dependencias)"
-    Invoke-RestMethod "https://astral.sh/uv/install.ps1" | Invoke-Expression
+    # El instalador oficial de uv hace `exit 1` si falla (por ejemplo, con la politica de
+    # ejecucion "Restricted" que trae Windows). Con `irm ... | iex` ese `exit` cerraria la
+    # ventana del usuario sin dejar ver el error: por eso va en otro proceso de PowerShell.
+    $uvInstall = "[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12; " +
+        "Invoke-RestMethod https://astral.sh/uv/install.ps1 | Invoke-Expression"
+    & powershell.exe -NoProfile -ExecutionPolicy Bypass -Command $uvInstall
+    if ($LASTEXITCODE -ne 0) {
+        throw "No se pudo instalar uv (codigo $LASTEXITCODE). Revisa el mensaje de arriba."
+    }
     Refresh-UvPath
     if (-not (Get-Command uv -ErrorAction SilentlyContinue)) {
         throw "No se encontro 'uv' tras instalarlo. Cierra y vuelve a abrir PowerShell e intenta de nuevo."
     }
     Write-Ok "uv instalado: $(uv --version)"
+}
+
+function Test-Admin {
+    $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+    $principal = New-Object Security.Principal.WindowsPrincipal($identity)
+    return $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 }
 
 function Create-DesktopShortcut([string]$TargetDir) {
@@ -159,6 +173,11 @@ Write-Host "========================================" -ForegroundColor Magenta
 
 if (-not [Environment]::Is64BitOperatingSystem) {
     throw "Curituber requiere Windows de 64 bits (x64)."
+}
+
+if (-not (Test-Admin)) {
+    Write-Warn "PowerShell no se abrio como administrador. Si Windows pide permiso para instalar Visual C++, acepta."
+    Write-Warn "Si la instalacion falla, abre 'Terminal (Administrador)' con Win + X y vuelve a instalar."
 }
 
 $projectDir = Resolve-ProjectDir $InstallDir
