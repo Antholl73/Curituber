@@ -260,6 +260,35 @@ def test_each_view_is_recognised_without_confident_hips() -> None:
         assert view_kind(pose, view.alpha.shape) == kind
 
 
+def test_a_back_taken_for_a_front_is_still_used_as_the_back(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """RTMPose ve cara en la nuca de espaldas con detalle; con perfiles en la hoja, es la espalda."""
+    found = _found()
+    order = [found["front"], found["left"], found["back"], found["right"]]
+    path = tmp_path / "hoja.png"
+    Image.fromarray(_sheet([view.rgba for view in order])[:, :, :3]).save(path)
+    poses = [view.pose_keypoints for view in order]
+    poses[2] = found["front"].pose_keypoints  # Espalda vista de frente, con la misma confianza
+    _fake_models(monkeypatch, poses)
+
+    figures = vision._Reader(tmp_path, tmp_path).look_all(path)
+    assert set(figures) == {"front", "left", "back", "right"}
+    assert figures["front"].crop_box[0] < figures["back"].crop_box[0]
+    back = figures["back"]
+    assert tuple(back.rgb[back.alpha > 0.5][0]) == GREEN
+
+
+def test_only_a_mirrored_front_silhouette_passes_for_a_back() -> None:
+    """Un perfil o una figura más estrecha (como una vista de 3/4) no se toman por la espalda."""
+    found = _found()
+    front = found["front"].alpha
+    narrow = cv2.resize(front, None, fx=0.65, fy=1.0, interpolation=cv2.INTER_NEAREST)
+    assert vision._mirror_overlap(front, found["back"].alpha) >= vision._MIRROR_MATCH
+    assert vision._mirror_overlap(front, found["left"].alpha) < vision._MIRROR_MATCH
+    assert vision._mirror_overlap(front, narrow) < vision._MIRROR_MATCH
+
+
 def test_views_end_up_facing_the_same_way_as_the_front() -> None:
     found = _found()
     views = align_views(found)
