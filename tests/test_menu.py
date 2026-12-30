@@ -313,7 +313,7 @@ def test_menu_video_flow_options_and_cache(
         lambda *a, **k: (meta, shots, job),
     )
     monkeypatch.setattr(
-        "curituber.app.video_picker.pick_video_targets",
+        "curituber.app.picker_process.pick_video_targets",
         lambda *a, **k: [
             TargetSpec(
                 target_id=0,

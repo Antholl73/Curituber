@@ -7,6 +7,11 @@ from pathlib import Path
 import shutil
 import sys
 
+from curituber.app.malloc_arenas import limit_malloc_arenas
+
+# Antes de importar NumPy, OpenCV o MediaPipe, que crean hilos (ver `malloc_arenas`).
+limit_malloc_arenas()
+
 from curituber.assets.models import MODEL_SPECS, ensure_models
 from curituber.avatar import build_or_load_avatar, propose_points, store_points
 
@@ -545,7 +550,7 @@ def _run_command(args: argparse.Namespace) -> int:
                     args.targets, shots, default_glb, default_mode=cfg.mode
                 )
             else:
-                from curituber.app.video_picker import pick_video_targets
+                from curituber.app.picker_process import pick_video_targets
 
                 avatars: list[AvatarOption] = [AvatarOption(default_glb.stem, default_glb)]
                 seen = {default_glb.resolve()}
