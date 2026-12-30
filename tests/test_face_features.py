@@ -24,7 +24,7 @@ from curituber.core.topology import (
     RIGHT_EYE,
     RIGHT_SHOULDER,
 )
-from curituber.core.types import AvatarPose
+from curituber.core.types import AvatarPose, MouthShape
 from curituber.render.avatar_scene import MAX_JOINTS, compute_skin_matrices
 from curituber.render.glb_loader import load_glb_avatar
 from curituber.retarget.skeleton import CANONICAL_BONES
@@ -201,6 +201,7 @@ def _blank_pose(
     mouth_open: float = 0.0,
     smile: float = 0.0,
     gaze: tuple[float, float] = (0.0, 0.0),
+    shape: MouthShape | None = None,
 ) -> AvatarPose:
     return AvatarPose(
         root_translation=np.zeros((3,), dtype=np.float32),
@@ -213,6 +214,7 @@ def _blank_pose(
         left_hand_openness=1.0,
         right_hand_openness=1.0,
         lower_body_blend=0.0,
+        mouth_shape=shape or MouthShape(),
     )
 
 
@@ -326,6 +328,90 @@ def test_gpu_face_shader_blinks_eyes_and_opens_mouth_independently(tmp_path: Pat
         )
         rend.release()
 
+        fbo.release()
+    finally:
+        ctx.release()
+
+
+def test_gpu_mouth_gestures_move_the_lips_the_right_way(tmp_path: Path) -> None:
+    """Sonrisa de un lado, morritos, comisuras abajo y boca de lado mueven los labios dibujados."""
+    import moderngl
+
+    from curituber.avatar.back_texture import build_dual_texture_atlas
+    from curituber.core.math3d import look_at_mat4, perspective_mat4
+    from curituber.render.avatar_scene import SkinnedAvatarRenderer
+
+    try:
+        ctx = moderngl.create_standalone_context(backend="egl")
+    except Exception:  # noqa: BLE001 - sin contexto EGL la prueba se omite
+        pytest.skip("Contexto EGL no disponible para render offscreen")
+
+    rgb, alpha, pose = _draw_character(mouth=True)
+    rgba = np.dstack([rgb, np.clip(alpha * 255.0, 0.0, 255.0).astype(np.uint8)])
+    layout = infer_character_layout(alpha, pose)
+    feats = detect_face_features(rgb, alpha, layout, pose_keypoints=pose)
+    layout = feats.apply_to_layout(layout)
+    atlas = build_dual_texture_atlas(rgba, alpha, layout)
+    mesh = build_rigged_character_mesh(alpha, alpha * 0.6, layout, grid_height=160)
+    glb = tmp_path / "gestos.glb"
+    write_rigged_glb(mesh, atlas, glb, info={"face_features": feats.to_metadata(layout)})
+    asset = load_glb_avatar(glb)
+    assert asset.face_rig.mouth_box is not None
+    cx, cy, _, _ = asset.face_rig.mouth_box
+    # Cámara de frente a la boca, de cerca (fila 0 = arriba; x de la imagen = x del modelo).
+    view = look_at_mat4(
+        np.array([cx, cy, 0.45], np.float32),
+        np.array([cx, cy, 0.0], np.float32),
+        np.array([0.0, 1.0, 0.0], np.float32),
+    )
+    proj = perspective_mat4(30.0, 1.0, 0.05, 10.0)
+
+    try:
+        fbo = ctx.simple_framebuffer((200, 200), components=4)
+        rend = SkinnedAvatarRenderer(ctx, asset)
+
+        def _img(**kw: object) -> np.ndarray:
+            fbo.use()
+            ctx.clear(0.0, 0.0, 0.0, 0.0)
+            rend.render_view(_blank_pose(**kw), view, proj)  # type: ignore[arg-type]
+            return np.frombuffer(fbo.read(components=4), np.uint8).reshape(200, 200, 4)[::-1].copy()
+
+        def _lips(img: np.ndarray) -> np.ndarray:
+            r, g = img[:, :, 0].astype(int), img[:, :, 1].astype(int)
+            return (r > 140) & (g < 90)
+
+        neutral = _img()
+        assert np.array_equal(neutral, _img(shape=MouthShape()))  # Todo a 0: igual que antes
+        _, xs = np.nonzero(_lips(neutral))
+        assert len(xs) > 100
+        width = xs.max() - xs.min()
+
+        # Boca de lado: los labios se van hacia la izquierda del personaje (derecha de la imagen).
+        _, xs_l = np.nonzero(_lips(_img(shape=MouthShape(side=1.0))))
+        _, xs_r = np.nonzero(_lips(_img(shape=MouthShape(side=-1.0))))
+        assert xs_l.mean() > xs.mean() + 2 > xs_r.mean() + 4
+
+        # Morritos: más estrecha; estirada: más ancha.
+        _, xs_p = np.nonzero(_lips(_img(shape=MouthShape(pucker=1.0))))
+        _, xs_s = np.nonzero(_lips(_img(shape=MouthShape(stretch=1.0))))
+        assert xs_p.max() - xs_p.min() < width - 4 < xs_s.max() - xs_s.min() - 4
+
+        # Comisuras abajo: los extremos de los labios bajan (más filas abajo en la imagen).
+        def _corner_y(mask: np.ndarray) -> float:
+            yy, xx = np.nonzero(mask)
+            edge = (xx <= xx.min() + 3) | (xx >= xx.max() - 3)
+            return float(yy[edge].mean())
+
+        assert _corner_y(_lips(_img(shape=MouthShape(frown=1.0)))) > _corner_y(_lips(neutral)) + 2
+
+        # Sonrisa de un lado: cambia sobre todo la comisura de ese lado.
+        smile_l = _img(smile=0.4, shape=MouthShape(smile_tilt=0.4))
+        diff = np.abs(smile_l[:, :, :3].astype(int) - neutral[:, :, :3].astype(int)).max(axis=2)
+        cols = np.nonzero((diff > 30).any(axis=0))[0]
+        mid = 0.5 * (xs.min() + xs.max())
+        assert (cols > mid).sum() > 2 * (cols < mid).sum()
+
+        rend.release()
         fbo.release()
     finally:
         ctx.release()

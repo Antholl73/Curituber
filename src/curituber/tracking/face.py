@@ -15,7 +15,13 @@ from scipy.spatial.transform import Rotation
 from curituber.core.filters import VectorOneEuroFilter
 from curituber.core.topology import BLENDSHAPE_INDEX, BLENDSHAPE_KEYS, FACE_LANDMARK_COUNT
 from curituber.tracking.blink import NaturalBlink
+from curituber.tracking.mouth import lip_gap_ratio
 from curituber.tracking.occlusion import OcclusionState
+
+# Los gestos van en un vector con un hueco más al final: la separación de los labios
+# (`lip_gap_ratio`), que así pasa por el mismo suavizado, Hold & Decay y freno por oclusión.
+_N_BLEND = len(BLENDSHAPE_KEYS)
+_GAP_I = _N_BLEND
 
 
 def rotation_matrix_to_euler_deg(rot: np.ndarray) -> np.ndarray:
@@ -85,6 +91,7 @@ class FaceOutput:
     head_euler_deg: np.ndarray
     gaze_xy: tuple[float, float]
     pose_confidence: float = 0.0
+    lips_gap: float = 0.0  # Separación interior de los labios / ancho de la boca
 
 
 class FaceTracker:
@@ -105,21 +112,22 @@ class FaceTracker:
             output_facial_transformation_matrixes=True,
         )
         self._detector = mp_vision.FaceLandmarker.create_from_options(opts)
-        self._blend_filter = VectorOneEuroFilter((len(BLENDSHAPE_KEYS),), min_cutoff=2.4, beta=0.06)
+        self._blend_filter = VectorOneEuroFilter((_N_BLEND + 1,), min_cutoff=2.4, beta=0.06)
         self._image_filter = VectorOneEuroFilter(
             (FACE_LANDMARK_COUNT, 2), min_cutoff=2.4, beta=0.35
         )
         self._euler_filter = VectorOneEuroFilter((3,), min_cutoff=1.8, beta=0.06)
 
-        self._raw_blend = np.zeros((len(BLENDSHAPE_KEYS),), dtype=np.float32)
+        self._raw_blend = np.zeros((_N_BLEND + 1,), dtype=np.float32)
         self._raw_image = np.zeros((FACE_LANDMARK_COUNT, 2), dtype=np.float32)
+        self._raw_xyz = np.zeros((FACE_LANDMARK_COUNT, 3), dtype=np.float32)  # En píxeles
         self._raw_euler = np.zeros((3,), dtype=np.float32)
 
         # Estado de memoria temporal para Hold & Decay
         self._has_valid = False
         self._last_valid_ts: float = -1e9
         self._last_step_ts: float | None = None
-        self._held_blend = np.zeros((len(BLENDSHAPE_KEYS),), dtype=np.float32)
+        self._held_blend = np.zeros((_N_BLEND + 1,), dtype=np.float32)
         self._held_euler = np.zeros((3,), dtype=np.float32)
         self._held_rot: np.ndarray | None = None
         self._auto_blink = NaturalBlink()
@@ -134,9 +142,16 @@ class FaceTracker:
         if has_lms:
             flms = res.face_landmarks[0]
             limit = min(FACE_LANDMARK_COUNT, len(flms))
+            w, h = float(mp_image.width), float(mp_image.height)
             for j in range(limit):
                 self._raw_image[j, 0] = flms[j].x
                 self._raw_image[j, 1] = flms[j].y
+                # x, y, z en píxeles (z va en la escala de x): distancias sin deformar.
+                self._raw_xyz[j, 0] = flms[j].x * w
+                self._raw_xyz[j, 1] = flms[j].y * h
+                self._raw_xyz[j, 2] = flms[j].z * w
+            if limit == FACE_LANDMARK_COUNT:
+                self._raw_blend[_GAP_I] = lip_gap_ratio(self._raw_xyz)
 
         head_rot: np.ndarray | None = None
         raw_euler: np.ndarray | None = None
@@ -209,11 +224,13 @@ class FaceTracker:
                 if occ.hand_over_mouth:
                     jaw_i = BLENDSHAPE_INDEX["jawOpen"]
                     self._held_blend[jaw_i] *= 0.5
+                    self._held_blend[_GAP_I] *= 0.5  # Los labios bajo la mano son inventados
             else:
                 smooth_blend = self._blend_filter(self._raw_blend, ts_s)
                 np.copyto(self._held_blend, smooth_blend)
                 if occ.hand_over_mouth:
                     self._held_blend[BLENDSHAPE_INDEX["jawOpen"]] = 0.0
+                    self._held_blend[_GAP_I] = 0.0
 
                 if raw.raw_euler is not None:
                     np.copyto(self._raw_euler, raw.raw_euler)
@@ -238,6 +255,7 @@ class FaceTracker:
                 head_euler_deg=self._held_euler.copy(),
                 gaze_xy=estimate_gaze_xy(blend_dict),
                 pose_confidence=1.0,
+                lips_gap=float(max(0.0, self._held_blend[_GAP_I])),
             )
 
         # Cara no detectada en este frame: aplicamos Hold & Decay antes de volver a Pose/neutro.
@@ -273,6 +291,7 @@ class FaceTracker:
             head_euler_deg=self._held_euler.copy(),
             gaze_xy=estimate_gaze_xy(blend_dict),
             pose_confidence=pose_conf,
+            lips_gap=float(max(0.0, self._held_blend[_GAP_I])),
         )
 
     def detect(

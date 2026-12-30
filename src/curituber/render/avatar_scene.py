@@ -155,6 +155,14 @@ class SkinnedAvatarRenderer:
             "u_mouth_open", float(np.clip(pose.mouth_open, 0.0, 1.0)) if fr.has_mouth else 0.0
         )
         self._set_uniform("u_smile", float(np.clip(pose.smile, 0.0, 1.0)) if fr.has_mouth else 0.0)
+        ms = pose.mouth_shape
+        self._set_uniform("u_smile_tilt", float(ms.smile_tilt) if fr.has_mouth else 0.0)
+        self._set_uniform(
+            "u_mouth_shape",
+            (float(ms.pucker), float(ms.stretch), float(ms.frown), float(ms.side))
+            if fr.has_mouth
+            else (0.0, 0.0, 0.0, 0.0),
+        )
         # Un ojo apenas entornado (mirar abajo, sonreír) no mueve el párpado: así no tiembla.
         lids = np.clip((np.array((pose.blink_left, pose.blink_right)) - 0.12) / 0.73, 0.0, 1.0)
         self._set_uniform(

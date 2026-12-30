@@ -125,7 +125,7 @@ def _draw_hud(
     )
     hip_dx = frame.posture.hip_center_xy[0] - calibration.hip_offset_x
 
-    cv2.rectangle(canvas_rgb, (8, 8), (485, 220), (15, 18, 24), -1)
+    cv2.rectangle(canvas_rgb, (8, 8), (485, 238), (15, 18, 24), -1)
     cv2.putText(
         canvas_rgb, mode_label, (16, 30), cv2.FONT_HERSHEY_SIMPLEX, 0.52, mode_color, 1, cv2.LINE_AA
     )
@@ -176,17 +176,14 @@ def _draw_hud(
     )
 
     bs = frame.face_blendshapes
-    vis_jaw = bs.get("jawOpen", 0.0)
-    funnel = bs.get("mouthFunnel", 0.0)
-    pucker = bs.get("mouthPucker", 0.0)
     mic_str = f"{frame.mic_mouth_open:.2f}" if mic_active else "OFF"
     occ_tag = (
         " [MIC-ONLY]" if frame.hand_over_mouth else (" [HOLD]" if frame.hand_over_face else "")
     )
     cv2.putText(
         canvas_rgb,
-        f"Boca: Vis={vis_jaw:.2f} Mic={mic_str} Efec={frame.mouth_open_effective:.2f} "
-        f"O={funnel:.2f} U={pucker:.2f}{occ_tag}",
+        f"Boca: Cara={frame.face_mouth_open:.2f} Mic={mic_str} "
+        f"Efec={frame.mouth_open_effective:.2f}{occ_tag}",
         (16, 146),
         cv2.FONT_HERSHEY_SIMPLEX,
         0.44,
@@ -200,6 +197,24 @@ def _draw_hud(
     if bar_w > 0:
         cv2.rectangle(canvas_rgb, (16, 154), (16 + bar_w, 162), (255, 130, 145), -1)
 
+    # Gestos crudos de MediaPipe (sin la cara neutra de la calibración) para afinar umbrales.
+    pucker = max(bs.get("mouthPucker", 0.0), bs.get("mouthFunnel", 0.0))
+    stretch = 0.5 * (bs.get("mouthStretchLeft", 0.0) + bs.get("mouthStretchRight", 0.0))
+    frown = 0.5 * (bs.get("mouthFrownLeft", 0.0) + bs.get("mouthFrownRight", 0.0))
+    side = bs.get("mouthLeft", 0.0) - bs.get("mouthRight", 0.0)
+    smile_l, smile_r = bs.get("mouthSmileLeft", 0.0), bs.get("mouthSmileRight", 0.0)
+    cv2.putText(
+        canvas_rgb,
+        f"Gestos: Sonr={smile_l:.2f}/{smile_r:.2f} "
+        f"Morro={pucker:.2f} Estir={stretch:.2f} Triste={frown:.2f} Lado={side:+.2f}",
+        (16, 180),
+        cv2.FONT_HERSHEY_SIMPLEX,
+        0.44,
+        (255, 205, 170),
+        1,
+        cv2.LINE_AA,
+    )
+
     blink_l = bs.get("eyeBlinkLeft", 0.0)
     blink_r = bs.get("eyeBlinkRight", 0.0)
     brow_up = bs.get("browInnerUp", 0.0)
@@ -207,7 +222,7 @@ def _draw_hud(
     cv2.putText(
         canvas_rgb,
         f"Ojos: {blink_l:.2f}/{blink_r:.2f} Mirada=({gx:+.1f},{gy:+.1f}) Cejas={brow_up:.2f}",
-        (16, 182),
+        (16, 204),
         cv2.FONT_HERSHEY_SIMPLEX,
         0.45,
         (180, 220, 255),
@@ -216,8 +231,8 @@ def _draw_hud(
     )
     cv2.putText(
         canvas_rgb,
-        "[C] Calibrar centro   [Q/ESC] Salir",
-        (16, 206),
+        "[C] Calibrar centro y cara seria   [Q/ESC] Salir",
+        (16, 228),
         cv2.FONT_HERSHEY_SIMPLEX,
         0.44,
         (150, 160, 175),

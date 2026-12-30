@@ -13,7 +13,7 @@
 ## Qué hace
 
 - **Imagen → avatar 3D:** una foto frontal o una hoja de 4 vistas se convierte en un `.glb` riggeado (cuerpo, dedos, ojos y boca) que se guarda en caché.
-- **Modo en vivo:** tu cámara y tu micrófono mueven el avatar (cuerpo 360° o encuadre de streamer, manos y dedos, parpadeo y boca). Cambias de avatar sin cerrar la cámara ni OBS y lo sacas por **cámara virtual** o en una ventana con **fondo transparente**.
+- **Modo en vivo:** tu cámara y tu micrófono mueven el avatar (cuerpo 360° o encuadre de streamer, manos y dedos, parpadeo y boca: abre, sonríe, pone morritos, la estira, baja las comisuras o la mueve de lado). Cambias de avatar sin cerrar la cámara ni OBS y lo sacas por **cámara virtual** o en una ventana con **fondo transparente**.
 - **Modo video (_Modo Curis_):** reemplaza a una o varias personas o personajes de un clip (gente real, anime o videojuegos) por tus avatares. Borra al original del fondo conservando sombras y lo que pasa por delante, y exporta un MP4 con el audio.
 - **Todo desde un menú en terminal:** las mismas pantallas para importar, configurar y generar, con barra de progreso, tiempo estimado y cancelación.
 
@@ -145,11 +145,11 @@ En **Opciones** puedes forzar el recorte de fondo con IA (**`[4]`**) o reconstru
 
 ### Modo en vivo (`[1]`)
 
-Pulsa **`C`** mirando al frente para calibrar tu postura neutra.
+Pulsa **`C`** mirando al frente y con la cara seria para calibrar tu postura neutra: tu cara en reposo pasa a ser la del avatar, así que no se queda sonriendo ni con morritos si MediaPipe te los marca sin hacerlos.
 
 |           Tecla           | Acción                                                         |
 | :-----------------------: | :------------------------------------------------------------- |
-|          **`C`**          | Calibrar postura neutra (centro, hombros y cabeza)             |
+|          **`C`**          | Calibrar postura neutra (centro, hombros, cabeza y cara seria) |
 |          **`F`**          | Cambiar encuadre (automático → stream → medio cuerpo → entero) |
 |          **`B`**          | Fondo de la ventana (transparente → verde → oscuro)            |
 |          **`V`**          | Mostrar u ocultar la cámara en una esquina (PIP)               |
