@@ -174,12 +174,13 @@ class _PhasePlan:
 # Costes medidos (segundos) en un portátil de 12 hilos sin GPU con video de 854×480.
 # - SAM 2.1: codificar un keyframe y un paso de memoria por personaje (entrada fija 1024 px).
 # - LaMa: un keyframe en cámara en movimiento (se pondera ~0.7 por planos de cámara fija).
-# - Pose (RTMPose x2 + profundidad + manos), oclusiones y render: por frame y personaje/plano.
+# - Pose (RTMPose x2 + profundidad + manos), boca, oclusiones y render: por frame y personaje/plano.
 _COST_CPU = {
     "sam_encode": 1.36,
     "sam_step": 2.94,
     "lama_kf": 2.56 * 0.7,
     "pose_frame": 0.09,
+    "mouth_frame": 0.035,  # FaceLandmarker (siempre en CPU) sobre la cabeza, 1–2 intentos
     "occ_frame": 0.035,
     "render_frame": 0.03,
     "phase_start": 3.0,  # arrancar el subproceso y cargar el modelo de cada fase neural
@@ -190,6 +191,7 @@ _COST_GPU = {
     "sam_step": 0.22,
     "lama_kf": 0.30 * 0.7,
     "pose_frame": 0.03,
+    "mouth_frame": 0.035,
     "occ_frame": 0.015,
     "render_frame": 0.03,
     "phase_start": 6.0,  # en CUDA crear la sesión tarda más que en CPU
@@ -248,17 +250,23 @@ def estimate_swap_seconds(
                 total += (by_idx[s_idx].frame_count / lama_stride + 1) * cost["lama_kf"]
                 phases.add("inpaint")
 
-    lipsync = bool(cfg.use_audio_lipsync and meta.has_audio)
+    mouth = bool(cfg.use_mouth_motion)
     for t in targets:
         shot = by_idx.get(t.shot_index)
         if shot is None:
             continue
+        mouth_cost = shot.frame_count * cost["mouth_frame"] if mouth else 0.0
         if (
             cfg.force_retrack
             or t.shot_index in missing_mask_shots
-            or not job.track_matches(t.shot_index, t.target_id, job.track_sig_for(t, shot, audio_lipsync=lipsync))
+            or not job.track_matches(t.shot_index, t.target_id, job.track_sig_for(t, shot, mouth_motion=mouth))
         ):
-            total += shot.frame_count * cost["pose_frame"] * px_scale ** 0.5
+            if not cfg.force_retrack and t.shot_index not in missing_mask_shots and job.track_pose_reusable(
+                t, shot, mouth_motion=mouth
+            ):
+                total += mouth_cost  # La pose vale: solo se lee (o se quita) la boca
+            else:
+                total += shot.frame_count * cost["pose_frame"] * px_scale ** 0.5 + mouth_cost
             phases.add("pose")
 
     if cfg.enable_occlusion:
@@ -447,8 +455,8 @@ def swap_video(
             if job.clean_bg_matches(s_idx, sig) and job.clean_bg_path(s_idx).is_file():
                 clean_bg_by_shot[s_idx] = job.clean_bg_path(s_idx)
 
-    # 3. Poses: solo las que faltan o no coinciden con su plano, máscara y lip-sync actuales.
-    lipsync = bool(cfg.use_audio_lipsync and meta.has_audio)
+    # 3. Poses: solo las que faltan o no coinciden con su plano, máscara y movimiento de boca.
+    mouth = bool(cfg.use_mouth_motion)
     missing_tracks = [
         t
         for t in active_targets
@@ -458,7 +466,7 @@ def swap_video(
             or not job.track_matches(
                 t.shot_index,
                 t.target_id,
-                job.track_sig_for(t, shots_by_idx[t.shot_index], audio_lipsync=lipsync),
+                job.track_sig_for(t, shots_by_idx[t.shot_index], mouth_motion=mouth),
             )
         )
     ]
@@ -466,10 +474,20 @@ def swap_video(
 
     if missing_tracks:
         n_shots = len({t.shot_index for t in missing_tracks})
-        _status(f"Extrayendo poses 2D en {n_shots} plano(s) con RTMPose Human-Art...")
+        only_mouth = not cfg.force_retrack and all(
+            job.track_pose_reusable(t, shots_by_idx[t.shot_index], mouth_motion=mouth) for t in missing_tracks
+        )
+        if only_mouth and mouth:
+            _status(f"Leyendo el movimiento de boca en {n_shots} plano(s) (MediaPipe)...")
+        elif only_mouth:
+            _status("Quitando el movimiento de boca guardado...")
+        elif mouth:
+            _status(f"Extrayendo poses 2D y boca en {n_shots} plano(s) con RTMPose Human-Art y MediaPipe...")
+        else:
+            _status(f"Extrayendo poses 2D en {n_shots} plano(s) con RTMPose Human-Art...")
         pose_args = _worker_args("pose")
-        if cfg.use_audio_lipsync:
-            pose_args.append("--audio-lipsync")
+        if mouth:
+            pose_args.append("--mouth-motion")
         _run_stage("pose", pose_args)
 
     # 4. Oclusiones de primer plano (Depth Anything V2 Small en subproceso dedicado).

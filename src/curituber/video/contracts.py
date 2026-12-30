@@ -21,6 +21,8 @@ SwapMode = Literal["body", "head"]
 
 # Versión de la firma de las poses: subirla invalida solo `tracks/` (no las máscaras ni el fondo).
 TRACK_SIG_VERSION = 2
+# Versión de la lectura de la boca (`mouth_track.py`): subirla solo repite esa lectura.
+MOUTH_TRACK_VERSION = 1
 
 
 @dataclass(frozen=True)
@@ -176,17 +178,21 @@ def track_signature(
     shot: Shot,
     *,
     mask_sig: str | None,
-    audio_lipsync: bool,
+    mouth_motion: bool,
 ) -> str:
-    """Firma de una pose cacheada: plano exacto, máscara usada y si lleva boca por audio."""
-    return _short_hash(
-        {
-            "v": TRACK_SIG_VERSION,
-            "shot": [shot.index, shot.start_frame, shot.end_frame],
-            "mask": mask_sig,
-            "lipsync": bool(audio_lipsync),
-        }
-    )
+    """Firma de una pose cacheada: plano exacto, máscara usada y si lleva la boca leída del video.
+
+    `"lipsync": False` sigue en la firma para que las poses calculadas antes, sin boca, valgan.
+    """
+    payload: dict[str, object] = {
+        "v": TRACK_SIG_VERSION,
+        "shot": [shot.index, shot.start_frame, shot.end_frame],
+        "mask": mask_sig,
+        "lipsync": False,
+    }
+    if mouth_motion:
+        payload["mouth"] = MOUTH_TRACK_VERSION
+    return _short_hash(payload)
 
 
 def clean_bg_signature(mask_sigs: Sequence[str], inpaint_stride: int) -> str:
@@ -248,7 +254,7 @@ class VideoSwapConfig:
 
     mode: SwapMode = "body"
     prefer_gpu: bool = True
-    use_audio_lipsync: bool = False
+    use_mouth_motion: bool = False  # Mover la boca del avatar como la del personaje del video
     detect_scenes: bool = True
     scene_threshold: float = 0.42
     max_frames: int = 0  # 0 = procesar todo el clip

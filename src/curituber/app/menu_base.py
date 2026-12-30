@@ -48,7 +48,7 @@ OS_LABELS = {"linux": "Linux", "windows": "Windows", "macos": "macOS"}
 FOOTER_PICK = "↑/↓ mover · Enter elegir · Esc volver"
 FOOTER_SETTINGS = "↑/↓ mover · Enter elegir · ←/→ cambiar · Esc volver"
 CANCEL_HINT = "Esc dos veces o Ctrl+C: cancelar"
-_LABEL_WIDTH = 17  # Ancho de la etiqueta en las filas «Etiqueta : valor» de las listas
+_LABEL_WIDTH = 18  # Ancho de la etiqueta en las filas «Etiqueta : valor» de las listas
 _INFO_WIDTH = 13  # Ancho de la etiqueta en los recuadros de cabecera
 
 T = TypeVar("T")

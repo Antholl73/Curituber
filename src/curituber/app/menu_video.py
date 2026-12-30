@@ -54,7 +54,7 @@ class VideoMenuSettings:
     occlusion_stride: int = 0
     tint_strength: float = 0.25
     scale_margin: float = 1.12
-    use_audio_lipsync: bool = False
+    use_mouth_motion: bool = False
     force_retrack: bool = False
     output_custom: bool = False  # True si el usuario eligió la ruta de salida a mano
     last_output: Path | None = None  # Último MP4 generado (para «Abrir video»)
@@ -342,7 +342,7 @@ class VideoScreens(GpuScreens):
                 menu_section("ASPECTO"),
                 setting_item("tint", "Tinte de escena", f"{int(round(vs.tint_strength * 100))} %", key="7"),
                 setting_item("margin", "Margen tamaño", f"{vs.scale_margin:.2f}×", key="8"),
-                setting_item("lipsync", "Lip-sync audio", yes_no(vs.use_audio_lipsync), key="9"),
+                setting_item("mouth", "Movimiento de boca", yes_no(vs.use_mouth_motion), key="9", hint="la del video"),
                 *back_items(),
             ]
             choice, act = self._screen(
@@ -381,8 +381,8 @@ class VideoScreens(GpuScreens):
                 vs.tint_strength = _cycle_val(_TINT_CHOICES, vs.tint_strength, step)
             elif choice == "margin":
                 vs.scale_margin = _cycle_val(_MARGIN_CHOICES, vs.scale_margin, step)
-            elif choice == "lipsync":
-                vs.use_audio_lipsync = not vs.use_audio_lipsync
+            elif choice == "mouth":
+                vs.use_mouth_motion = not vs.use_mouth_motion
             elif choice == "gpu":
                 if act in ("LEFT", "RIGHT"):
                     self.settings.prefer_gpu = not self.settings.prefer_gpu
@@ -398,7 +398,7 @@ class VideoScreens(GpuScreens):
         return VideoSwapConfig(
             mode="head" if vs.mode == "head" else "body",
             prefer_gpu=self.settings.prefer_gpu,
-            use_audio_lipsync=vs.use_audio_lipsync,
+            use_mouth_motion=vs.use_mouth_motion,
             detect_scenes=vs.detect_scenes,
             force_retrack=vs.force_retrack,
             mask_stride=vs.mask_stride,

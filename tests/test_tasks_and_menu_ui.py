@@ -90,6 +90,6 @@ def test_import_screen_passes_options_and_shows_result(
     assert menu.run() == 0
     assert len(calls) == 1 and calls[0]["force_matting"] is True and calls[0]["force"] is False
     assert menu.settings.active_glb == tmp_path / "cache" / "avatars" / "heroe.glb"
-    assert any("Recorte de fondo  : forzar IS-Net" in line for line in lines)
+    assert any("Recorte de fondo   : forzar IS-Net" in line for line in lines)
     assert any("solo torso · 1 vista(s) · sin boca" in line for line in lines)
     assert any("Aviso" in line and "sin boca" in line for line in lines)

@@ -293,7 +293,7 @@ class VideoJob:
         return [TargetSpec.from_dict(item) for item in raw]
 
     def track_matches(self, shot_index: int, target_id: int, expected_sig: str) -> bool:
-        """True si la pose cacheada existe y se calculó para el mismo plano/máscara/lip-sync."""
+        """True si la pose cacheada existe y se calculó para el mismo plano/máscara/boca."""
         src = self.track_path(shot_index, target_id)
         if not src.is_file():
             return False
@@ -340,9 +340,14 @@ class VideoJob:
         ]
         return occlusion_signature(entries, occlusion_stride)
 
-    def track_sig_for(self, target: TargetSpec, shot: Shot, *, audio_lipsync: bool) -> str:
+    def track_sig_for(self, target: TargetSpec, shot: Shot, *, mouth_motion: bool) -> str:
         mask_sig = self.mask_sig(shot.index, target.target_id) if target.prompts else None
-        return track_signature(target, shot, mask_sig=mask_sig, audio_lipsync=audio_lipsync)
+        return track_signature(target, shot, mask_sig=mask_sig, mouth_motion=mouth_motion)
+
+    def track_pose_reusable(self, target: TargetSpec, shot: Shot, *, mouth_motion: bool) -> bool:
+        """True si la pose cacheada vale y solo cambia la boca (leerla o quitarla, sin repetir la pose)."""
+        other = self.track_sig_for(target, shot, mouth_motion=not mouth_motion)
+        return self.track_matches(shot.index, target.target_id, other)
 
     def save_track(self, track: CharacterTrack, sig: str = "") -> Path:
         self.ensure_dirs()

@@ -143,7 +143,7 @@ def test_cache_signatures_tracks_shots_and_empty_clean_bg(tmp_path: Path) -> Non
     assert not job.mask_matches(0, 0, psig, stride=1)  # Paso pedido distinto: recalcular
     assert job.mask_sig(0, 0) == mask_signature(psig, 6)
 
-    # La pose depende del plano, de la máscara y del lip-sync.
+    # La pose depende del plano, de la máscara y de si lleva la boca leída del video.
     from curituber.video.contracts import CharacterTrack
 
     track = CharacterTrack(
@@ -156,12 +156,16 @@ def test_cache_signatures_tracks_shots_and_empty_clean_bg(tmp_path: Path) -> Non
         mouth_open=np.zeros((20,), np.float32),
         valid=np.zeros((20,), bool),
     )
-    sig_no_lips = job.track_sig_for(tgt, shot, audio_lipsync=False)
-    job.save_track(track, sig_no_lips)
-    assert job.track_matches(0, 0, sig_no_lips)
-    assert not job.track_matches(0, 0, job.track_sig_for(tgt, shot, audio_lipsync=True))
-    assert not job.track_matches(0, 0, job.track_sig_for(tgt, Shot(0, 0, 15), audio_lipsync=False))
-    assert sig_no_lips != track_signature(tgt, shot, mask_sig=None, audio_lipsync=False)
+    sig_no_mouth = job.track_sig_for(tgt, shot, mouth_motion=False)
+    job.save_track(track, sig_no_mouth)
+    assert job.track_matches(0, 0, sig_no_mouth)
+    assert not job.track_matches(0, 0, job.track_sig_for(tgt, shot, mouth_motion=True))
+    assert not job.track_matches(0, 0, job.track_sig_for(tgt, Shot(0, 0, 15), mouth_motion=False))
+    assert sig_no_mouth != track_signature(tgt, shot, mask_sig=None, mouth_motion=False)
+    # Activar la boca no repite la pose: la guardada sin boca se reutiliza (y al revés).
+    assert job.track_pose_reusable(tgt, shot, mouth_motion=True)
+    assert not job.track_pose_reusable(tgt, shot, mouth_motion=False)
+    assert not job.track_pose_reusable(tgt, Shot(0, 0, 15), mouth_motion=True)
 
     # Planos: los parámetros de detección se guardan aparte.
     job.save_shots([shot], {"detect_scenes": True, "scene_threshold": 0.42, "limit": 20})

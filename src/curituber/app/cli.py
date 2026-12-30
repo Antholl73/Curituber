@@ -248,9 +248,9 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Umbral de detección de cortes de plano (por defecto 0.42).",
     )
     sv.add_argument(
-        "--audio-lipsync",
+        "--mouth-motion",
         action="store_true",
-        help="Activar apertura de boca por volumen del audio (desactivado por defecto para no mover la boca con música).",
+        help="Mover la boca de cada avatar como la mueve su personaje en el video (lee su cara con MediaPipe).",
     )
     sv.add_argument(
         "--preview",
@@ -516,7 +516,7 @@ def _run_command(args: argparse.Namespace) -> int:
         cfg = VideoSwapConfig(
             mode=args.mode,
             prefer_gpu=not args.cpu_only,
-            use_audio_lipsync=args.audio_lipsync,
+            use_mouth_motion=args.mouth_motion,
             detect_scenes=not args.no_scenes,
             scene_threshold=args.scene_threshold,
             max_frames=args.max_frames,
