@@ -1,4 +1,4 @@
-"""Lectura de video, extracción de envolvente de audio y exportación MP4 con ffmpeg."""
+"""Lectura de video y exportación MP4 con ffmpeg (conservando el audio original)."""
 
 from __future__ import annotations
 
@@ -267,72 +267,6 @@ class FramePrefetcher:
 
     def __exit__(self, *_: object) -> None:
         self.close()
-
-
-def extract_audio_mouth_envelope(
-    video_path: Path,
-    fps: float,
-    frame_count: int,
-    *,
-    sample_rate: int = 16000,
-) -> np.ndarray:
-    """Calcula una apertura bucal `[0..1]` por frame a partir de la pista de audio del video.
-
-    Si no hay audio o falta `ffmpeg`, devuelve un array de ceros sin fallar.
-    """
-    out = np.zeros((max(0, frame_count),), dtype=np.float32)
-    if frame_count <= 0:
-        return out
-    ffmpeg = _find_ffmpeg_tool("ffmpeg")
-    if ffmpeg is None:
-        return out
-
-    proc = subprocess.run(
-        [
-            ffmpeg,
-            "-v",
-            "error",
-            "-i",
-            str(video_path),
-            "-vn",
-            "-ac",
-            "1",
-            "-ar",
-            str(sample_rate),
-            "-f",
-            "f32le",
-            "pipe:1",
-        ],
-        capture_output=True,
-        check=False,
-        creationflags=_win_creationflags(),
-    )
-    if proc.returncode != 0 or not proc.stdout:
-        return out
-
-    samples = np.frombuffer(proc.stdout, dtype=np.float32)
-    if samples.size == 0:
-        return out
-
-    spf = sample_rate / max(1.0, fps)
-    rms = np.zeros((frame_count,), dtype=np.float32)
-    for i in range(frame_count):
-        a = int(round(i * spf))
-        b = min(samples.size, max(a + 1, int(round((i + 1) * spf))))
-        if a >= samples.size:
-            break
-        seg = samples[a:b]
-        rms[i] = float(np.sqrt(np.mean(seg * seg)))
-
-    # Normalización robusta por percentiles (evita que un pico aislado aplane toda la voz).
-    floor = float(np.percentile(rms, 20))
-    peak = float(np.percentile(rms, 95))
-    span = max(1e-4, peak - floor)
-    norm = np.clip((rms - floor) / span, 0.0, 1.0)
-    # Suavizado ligero de 3 frames (ataque rápido, caída suave) para lip-sync natural.
-    kernel = np.array([0.2, 0.6, 0.2], dtype=np.float32)
-    smooth = np.convolve(norm, kernel, mode="same").astype(np.float32)
-    return np.clip(smooth, 0.0, 1.0)
 
 
 def _remove_released_file(path: Path, *, timeout: float = 5.0) -> None:

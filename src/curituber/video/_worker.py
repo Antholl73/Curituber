@@ -9,16 +9,19 @@ from __future__ import annotations
 
 import argparse
 from collections.abc import Callable
+from dataclasses import replace
 import os
 from pathlib import Path
 import time
 
+import numpy as np
+
 from curituber.assets.models import MODEL_SPECS, SAM21_MODEL_KEYS, ensure_models, get_models_dir
-from curituber.video.contracts import TargetSpec, prompts_signature
+from curituber.video.contracts import CharacterTrack, Shot, TargetSpec, prompts_signature
 from curituber.video.depth import enrich_track_with_depth
 from curituber.video.hand_track import enrich_track_with_hands
-from curituber.video.io import extract_audio_mouth_envelope
 from curituber.video.job import VideoJob
+from curituber.video.mouth_track import enrich_track_with_mouth
 from curituber.video.pose_track import extract_shot_pose_track
 
 ProgressFn = Callable[[int, int], None]
@@ -184,46 +187,84 @@ def _run_pose_stage(args: argparse.Namespace, on_progress: ProgressFn | None) ->
     job, meta, shots, targets = _job_inputs(args, need_meta=True)
 
     shots_by_idx = {s.index: s for s in shots}
-    lipsync = bool(args.audio_lipsync and meta.has_audio)
+    mouth = bool(args.mouth_motion)
     pending: list[tuple[TargetSpec, str]] = []
+    # Pose ya calculada con la otra opción de boca: se reutiliza y solo se lee (o quita) la boca.
+    mouth_only: list[tuple[TargetSpec, str, CharacterTrack]] = []
     for tgt in targets:
         shot = shots_by_idx.get(tgt.shot_index)
         if shot is None:
             continue
-        sig = job.track_sig_for(tgt, shot, audio_lipsync=lipsync)
+        sig = job.track_sig_for(tgt, shot, mouth_motion=mouth)
         if not args.force and job.track_matches(tgt.shot_index, tgt.target_id, sig):
             continue
-        pending.append((tgt, sig))
+        cached = (
+            job.load_track(tgt.shot_index, tgt.target_id)
+            if not args.force and job.track_pose_reusable(tgt, shot, mouth_motion=mouth)
+            else None
+        )
+        if cached is not None:
+            mouth_only.append((tgt, sig, cached))
+        else:
+            pending.append((tgt, sig))
 
-    if not pending:
+    if not pending and not mouth_only:
         return 0
 
+    face_model: Path | None = None
     if args.no_download:
         m_dir = get_models_dir(args.models_dir)
         pose_model = m_dir / MODEL_SPECS["pose_art"].filename
         depth_model = m_dir / MODEL_SPECS["depth_small"].filename
         hand_model = m_dir / MODEL_SPECS["hand"].filename
-        if not pose_model.is_file():
+        if mouth:
+            face_model = m_dir / MODEL_SPECS["face"].filename
+        if pending and not pose_model.is_file():
             raise FileNotFoundError(f"Falta el modelo RTMPose: {pose_model}")
     else:
-        resolved = ensure_models(keys=["pose_art", "depth_small", "hand"], models_dir=args.models_dir)
-        pose_model = resolved["pose_art"]
-        depth_model = resolved["depth_small"]
-        hand_model = resolved["hand"]
+        keys = ["pose_art", "depth_small", "hand"] if pending else []
+        if mouth:
+            keys.append("face")
+        resolved = ensure_models(keys=keys, models_dir=args.models_dir)
+        m_dir = get_models_dir(args.models_dir)
+        pose_model = resolved.get("pose_art", m_dir / MODEL_SPECS["pose_art"].filename)
+        depth_model = resolved.get("depth_small", m_dir / MODEL_SPECS["depth_small"].filename)
+        hand_model = resolved.get("hand", m_dir / MODEL_SPECS["hand"].filename)
+        face_model = resolved.get("face")
 
-    total_frames = max((s.end_frame for s in shots), default=meta.frame_count)
-    audio_mouth = (
-        extract_audio_mouth_envelope(args.video, meta.fps, total_frames) if lipsync else None
+    prog = _Progress(
+        sum(shots_by_idx[t.shot_index].frame_count for t, *_ in (*pending, *mouth_only)),
+        on_progress,
+        args.progress,
     )
+    prog.start()
+
+    def _with_mouth(track: CharacterTrack, shot: Shot, weight: float, start: float) -> CharacterTrack:
+        if face_model is None:
+            return replace(track, mouth_open=np.zeros_like(track.mouth_open))
+        return enrich_track_with_mouth(
+            args.video,
+            shot,
+            track,
+            face_model,
+            on_progress=lambda f: prog.part(weight, start + (1.0 - start) * f),
+        )
+
+    for tgt, sig, cached in mouth_only:
+        shot = shots_by_idx[tgt.shot_index]
+        job.save_track(_with_mouth(cached, shot, float(shot.frame_count), 0.0), sig)
+        prog.advance(float(shot.frame_count))
+
+    if not pending:
+        prog.finish()
+        return 0
 
     from curituber.video.depth import DepthV2Session
     from curituber.video.pose_track import RtmPoseSession
 
     prefer_gpu = not args.cpu_only
-    prog = _Progress(
-        sum(shots_by_idx[t.shot_index].frame_count for t, _ in pending), on_progress, args.progress
-    )
-    prog.start()
+    # Reparto del avance de cada plano entre pose, profundidad, manos y (si se pide) boca.
+    p_pose, p_depth, p_hands = (0.5, 0.72, 0.88) if mouth else (0.55, 0.8, 1.0)
     # Sesiones compartidas por todos los personajes y planos (no guardan estado entre llamadas).
     # Los detectores de manos sí siguen la mano de frame a frame, así que esos van por personaje.
     pose_session = RtmPoseSession(pose_model, prefer_gpu=prefer_gpu)
@@ -239,11 +280,10 @@ def _run_pose_stage(args: argparse.Namespace, on_progress: ProgressFn | None) ->
                 tgt,
                 pose_model,
                 mask_npz=mask_file if (mask_file is not None and mask_file.is_file()) else None,
-                audio_mouth=audio_mouth,
                 prefer_gpu=prefer_gpu,
                 session=pose_session,
             )
-            prog.part(weight, 0.55)
+            prog.part(weight, p_pose)
             if depth_session is not None:
                 track = enrich_track_with_depth(
                     args.video,
@@ -254,11 +294,14 @@ def _run_pose_stage(args: argparse.Namespace, on_progress: ProgressFn | None) ->
                     prefer_gpu=prefer_gpu,
                     session=depth_session,
                 )
-            prog.part(weight, 0.8)
+            prog.part(weight, p_depth)
             if hand_model.is_file():
                 track = enrich_track_with_hands(
                     args.video, shot, track, hand_model, fps=meta.fps, stride=1
                 )
+            if mouth:
+                prog.part(weight, p_hands)
+                track = _with_mouth(track, shot, weight, p_hands)
             job.save_track(track, sig)
             prog.advance(weight)
     finally:
@@ -343,7 +386,7 @@ def main(argv: list[str] | None = None, *, on_progress: ProgressFn | None = None
 
     p_pose = sub.add_parser("pose", help="Extrae poses 2D suavizadas con RTMPose Human-Art.")
     _add_common(p_pose)
-    p_pose.add_argument("--audio-lipsync", action="store_true")
+    p_pose.add_argument("--mouth-motion", action="store_true", help="Leer la boca de cada personaje.")
 
     p_seg = sub.add_parser("segment", help="Genera máscaras multi-personaje con SAM 2.1 Tiny.")
     _add_common(p_seg)

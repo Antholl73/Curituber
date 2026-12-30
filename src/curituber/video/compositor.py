@@ -328,7 +328,7 @@ def render_video_swap(
                                 local_i,
                                 fps=meta.fps,
                                 image_aspect=aspect,
-                                allow_mouth=config.use_audio_lipsync,
+                                allow_mouth=config.use_mouth_motion,
                                 override_yaw_deg=yaw_val,
                             )
                             pose = retargeters[tgt.target_id].solve(tf, calibration=calibration)

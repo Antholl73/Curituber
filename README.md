@@ -183,7 +183,7 @@ Reemplaza personajes de un clip corto (mejor de menos de 30 s) por tus avatares,
 | **`Z` · `S`**                | Deshacer · vaciar el plano                                 |
 | **Enter · Esc dos veces**    | Guardar la selección · salir sin guardar                   |
 
-En **Opciones** eliges el **modo** (cuerpo o cabeza), si se borra al personaje original del **fondo** y si se respetan las **oclusiones** (lo que pasa por delante). En **Más opciones** están el archivo de salida, los pasos de análisis (más rápido o más preciso), el tinte de la escena, el margen de tamaño y el lip-sync con el audio.
+En **Opciones** eliges el **modo** (cuerpo o cabeza), si se borra al personaje original del **fondo** y si se respetan las **oclusiones** (lo que pasa por delante). En **Más opciones** están el archivo de salida, los pasos de análisis (más rápido o más preciso), el tinte de la escena, el margen de tamaño y el **movimiento de boca**: cada avatar abre y cierra la boca como su personaje en el video (se lee su cara, así que la música o las voces de otros no la mueven). Sin cara visible (de espaldas, muy lejos o un dibujo que no se reconoce) la boca queda cerrada.
 
 > Lo pesado (máscaras, fondo y poses) se guarda por clip: cambiar después de avatar o de modo solo repite la composición, en segundos. Con la gráfica activada (`[7]`), todo va varias veces más rápido.
 

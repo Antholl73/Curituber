@@ -757,7 +757,6 @@ def extract_shot_pose_track(
     model_path: Path,
     *,
     mask_npz: Path | None = None,
-    audio_mouth: np.ndarray | None = None,
     prefer_gpu: bool = True,
     session: RtmPoseSession | None = None,
 ) -> CharacterTrack:
@@ -771,11 +770,7 @@ def extract_shot_pose_track(
     pose_2d = np.zeros((n, POSE_LANDMARK_COUNT, 3), dtype=np.float32)
     boxes = np.zeros((n, 4), dtype=np.float32)
     valid = np.zeros((n,), dtype=np.bool_)
-    mouth = np.zeros((n,), dtype=np.float32)
-    if audio_mouth is not None:
-        end = min(audio_mouth.shape[0], shot.end_frame)
-        if end > shot.start_frame:
-            mouth[: end - shot.start_frame] = audio_mouth[shot.start_frame : end]
+    mouth = np.zeros((n,), dtype=np.float32)  # La boca se lee aparte (`mouth_track.py`)
 
     # Máscaras a 1 bit por píxel: se desempaqueta solo el frame que se está procesando.
     masks: PackedMaskSequence | None = None
