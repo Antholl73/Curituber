@@ -26,6 +26,7 @@ from curituber.core.types import PostureMode, TrackingFrame
 from curituber.tracking.arm_fusion import ArmFusion
 from curituber.tracking.face import FaceOutput, FaceTracker
 from curituber.tracking.hands import HandsOutput, HandTracker
+from curituber.tracking.mouth import openness_from_lips
 from curituber.tracking.occlusion import OcclusionDetector, OcclusionState
 from curituber.tracking.posture import PostureAnalyzer
 from curituber.tracking.wrist_guard import PoseWristGuard
@@ -255,11 +256,12 @@ class BodyFaceTracker:
             face = self._empty_face
 
         mic_val = float(np.clip(mic_mouth_open, 0.0, 1.0))
-        vis_jaw = face.blendshapes.get("jawOpen", 0.0)
+        # Labios + `jawOpen` (`tracking/mouth.py`): ve la boca abierta aunque la cabeza se incline.
+        vis_mouth = openness_from_lips(face.lips_gap, face.blendshapes) if face.detected else 0.0
         if occ.hand_over_mouth:
             effective_mouth = mic_val
         elif face.detected:
-            effective_mouth = float(np.clip(max(vis_jaw, mic_val * 0.85), 0.0, 1.0))
+            effective_mouth = float(np.clip(max(vis_mouth, mic_val * 0.85), 0.0, 1.0))
         else:
             effective_mouth = mic_val
 
@@ -290,6 +292,7 @@ class BodyFaceTracker:
             hand_over_mouth=occ.hand_over_mouth,
             face_pose_confidence=face.pose_confidence,
             image_aspect=image_aspect,
+            face_mouth_open=vis_mouth,
         )
 
     def calibrate_neutral(self) -> None:

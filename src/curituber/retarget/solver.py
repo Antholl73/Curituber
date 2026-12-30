@@ -35,6 +35,7 @@ from curituber.core.topology import (
     RIGHT_WRIST,
 )
 from curituber.core.types import AvatarPose, CalibrationState, TrackingFrame
+from curituber.retarget.face_expression import face_expression
 from curituber.retarget.ik import (
     estimate_finger_poses,
     hand_target_rotation,
@@ -524,7 +525,17 @@ class HumanoidRetargeter:
         bs = frame.face_blendshapes
         blink_l = float(bs.get("eyeBlinkLeft", 0.0))
         blink_r = float(bs.get("eyeBlinkRight", 0.0))
-        smile = 0.5 * (float(bs.get("mouthSmileLeft", 0.0)) + float(bs.get("mouthSmileRight", 0.0)))
+        head_rel = frame.head_euler_deg - (
+            cal.head_offset_deg if cal.head_offset_deg is not None else 0.0
+        )
+        expr = face_expression(
+            bs,
+            frame.mouth_open_effective,
+            cal.face_neutral,
+            head_yaw_deg=float(head_rel[1]),
+            head_roll_deg=float(head_rel[2]),
+        )
+        smile = expr.smile
 
         if not frame.pose_detected:
             self._arm_mem["left"].reset()
@@ -535,7 +546,7 @@ class HumanoidRetargeter:
             raw_pose = AvatarPose(
                 root_translation=np.array([0.0, breath_y, 0.0], dtype=np.float32),
                 local_rotations=rotations,
-                mouth_open=frame.mouth_open_effective,
+                mouth_open=expr.mouth_open,
                 smile=smile,
                 blink_left=blink_l,
                 blink_right=blink_r,
@@ -543,6 +554,7 @@ class HumanoidRetargeter:
                 left_hand_openness=0.0,
                 right_hand_openness=0.0,
                 lower_body_blend=0.0,
+                mouth_shape=expr.shape,
             )
             return self._smoother.update(raw_pose, frame.timestamp_s)
 
@@ -678,7 +690,7 @@ class HumanoidRetargeter:
                 rotations[u_k] = quat_slerp(quat_identity(), u_rot, leg_blend)
                 rotations[l_k] = quat_slerp(quat_identity(), l_rot, leg_blend)
 
-        mouth = float(frame.mouth_open_effective)
+        mouth = expr.mouth_open
         gx, gy = frame.gaze_xy
 
         rotations["jaw"] = quat_from_axis_angle(self._axis_x, math.radians(mouth * 26.0))
@@ -696,5 +708,6 @@ class HumanoidRetargeter:
             left_hand_openness=frame.left_hand_openness,
             right_hand_openness=frame.right_hand_openness,
             lower_body_blend=leg_blend,
+            mouth_shape=expr.shape,
         )
         return self._smoother.update(raw_pose, frame.timestamp_s)

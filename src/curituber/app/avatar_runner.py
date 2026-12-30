@@ -35,6 +35,7 @@ from curituber.render.avatar_scene import SkinnedAvatarRenderer
 from curituber.render.overlay import draw_tracking_overlay
 from curituber.render.video_quad import TexturedQuadRenderer
 from curituber.render.window import GlfwWindow
+from curituber.retarget.face_expression import capture_face_neutral
 from curituber.retarget.solver import HumanoidRetargeter
 from curituber.tracking.pipeline import BodyFaceTracker
 
@@ -350,6 +351,9 @@ def run_avatar_loop(
                                 calibration.hip_offset_x = tracking.posture.hip_center_xy[0]
                             if tracking.face_detected and calibration.head_offset_deg is not None:
                                 np.copyto(calibration.head_offset_deg, tracking.head_euler_deg)
+                            neutral = capture_face_neutral(tracking)
+                            if neutral is not None:  # Tu cara seria pasa a ser la neutra
+                                calibration.face_neutral = neutral
                         if window.key_just_pressed(glfw.KEY_V):
                             pip_enabled = not pip_enabled
                         if window.key_just_pressed(glfw.KEY_B):

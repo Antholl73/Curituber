@@ -2,7 +2,8 @@
 
 Anima en tiempo real con costo mínimo (0 asignaciones por frame, 0 pasadas extra):
 - Apertura de boca / lip-sync con la mandíbula (bajada 3D del mentón + labios y hueco oscuro).
-- Sonrisa (elevación suave de comisuras).
+- Sonrisa (elevación suave de comisuras, cada una con lo suyo) y gestos de la boca: morritos,
+  estirada, comisuras abajo y de lado (`face_glsl_mouth.py`).
 - Parpadeo de cada ojo: el párpado del propio modelo baja (`face_glsl_eyes.py`).
 Labios y párpados se mueven leyendo la textura desde otro punto de la cara, con el mapa de
 `face_uv_map.py` (`u_rest_uv`), así la imagen no se rompe en trozos donde la malla tiene relieve.
@@ -31,6 +32,7 @@ uniform mat4 u_joints[{MAX_JOINTS}];
 uniform vec4 u_mouth;
 uniform float u_chin_y;
 uniform float u_mouth_open;
+uniform vec4 u_mouth_shape;  // morritos, estirada, comisuras abajo, de lado
 
 out vec3 v_normal;
 out vec4 v_color;
@@ -51,6 +53,12 @@ void main() {{
         float drop = u_mouth_open * clamp(0.8 * u_mouth.w, 0.004, 0.012);
         pos.y -= drop * jaw_w;
         pos.z -= 0.3 * drop * jaw_w;
+    }}
+    // Morritos: los labios salen un poco hacia delante (la textura no cambia: `v_rest_pos`).
+    if (u_mouth.z > 0.001 && u_mouth_shape.x > 0.001 && in_normal.z > -0.2) {{
+        vec2 q = (in_pos.xy - u_mouth.xy) / max(vec2(0.004), u_mouth.zw * vec2(1.5, 2.2));
+        float lips_w = (1.0 - smoothstep(0.3, 1.0, length(q))) * smoothstep(-0.2, 0.3, in_normal.z);
+        pos.z += u_mouth_shape.x * clamp(0.6 * u_mouth.w, 0.002, 0.007) * lips_w;
     }}
 
     mat4 skin =
@@ -81,6 +89,8 @@ uniform vec4 u_mouth;
 uniform vec3 u_cavity_rgb;
 uniform float u_mouth_open;
 uniform float u_smile;
+uniform float u_smile_tilt;
+uniform vec4 u_mouth_shape;
 uniform float u_chin_y;
 
 uniform vec4 u_eye_l;
@@ -128,7 +138,10 @@ void main() {
 
     if (u_has_tex == 1 && v_rest_nrm.z > 0.25 && u_uv_region.z > 0.0) {
         vec2 rest = v_rest_pos.xy;
-        vec2 src = mouth_source(u_mouth, u_mouth_open, u_smile, u_chin_y, rest, cav_alpha, cav_color);
+        vec2 src = mouth_source(
+            u_mouth, u_mouth_open, u_smile, u_smile_tilt, u_mouth_shape, u_chin_y, rest,
+            cav_alpha, cav_color
+        );
         src = eyelid_source(u_eye_l, u_blink.x, src);
         src = eyelid_source(u_eye_r, u_blink.y, src);
         // Donde la cara empieza a girar hacia los lados el efecto se apaga poco a poco, sin corte.

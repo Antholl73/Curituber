@@ -8,7 +8,7 @@ import math
 import numpy as np
 
 from curituber.core.math3d import quat_identity, quat_normalize, quat_slerp
-from curituber.core.types import AvatarPose
+from curituber.core.types import AvatarPose, MouthShape
 from curituber.retarget.skeleton import CANONICAL_BONES, FINGER_NAMES
 
 
@@ -108,6 +108,11 @@ class _ScalarState:
     left_hand_openness: float = 0.0
     right_hand_openness: float = 0.0
     lower_body_blend: float = 0.0
+    smile_tilt: float = 0.0
+    pucker: float = 0.0
+    stretch: float = 0.0
+    frown: float = 0.0
+    mouth_side: float = 0.0
 
 
 class PoseTransitionSmoother:
@@ -148,6 +153,9 @@ class PoseTransitionSmoother:
         s.left_hand_openness = pose.left_hand_openness
         s.right_hand_openness = pose.right_hand_openness
         s.lower_body_blend = pose.lower_body_blend
+        ms = pose.mouth_shape
+        s.smile_tilt, s.pucker, s.stretch = ms.smile_tilt, ms.pucker, ms.stretch
+        s.frown, s.mouth_side = ms.frown, ms.side
         self._last_ts = float(timestamp_s)
         self._initialized = True
         return pose
@@ -215,6 +223,14 @@ class PoseTransitionSmoother:
             s.right_hand_openness, pose.right_hand_openness, a_slow
         )
         s.lower_body_blend = _lerp_scalar(s.lower_body_blend, pose.lower_body_blend, a_slow)
+        # Gestos de la boca: los del habla (morritos, estirada, de lado) siguen al ritmo de la
+        # apertura; la sonrisa torcida y las comisuras abajo, al de la sonrisa.
+        ms = pose.mouth_shape
+        s.smile_tilt = _lerp_scalar(s.smile_tilt, ms.smile_tilt, a_slow)
+        s.pucker = _lerp_scalar(s.pucker, ms.pucker, a_fast)
+        s.stretch = _lerp_scalar(s.stretch, ms.stretch, a_fast)
+        s.frown = _lerp_scalar(s.frown, ms.frown, a_slow)
+        s.mouth_side = _lerp_scalar(s.mouth_side, ms.side, a_fast)
 
         return AvatarPose(
             root_translation=self._root.copy(),
@@ -227,4 +243,11 @@ class PoseTransitionSmoother:
             left_hand_openness=s.left_hand_openness,
             right_hand_openness=s.right_hand_openness,
             lower_body_blend=s.lower_body_blend,
+            mouth_shape=MouthShape(
+                smile_tilt=s.smile_tilt,
+                pucker=s.pucker,
+                stretch=s.stretch,
+                frown=s.frown,
+                side=s.mouth_side,
+            ),
         )

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import Enum
 from typing import Protocol
 
@@ -75,6 +75,7 @@ class TrackingFrame:
     hand_over_mouth: bool = False
     face_pose_confidence: float = 0.0
     image_aspect: float = 4.0 / 3.0
+    face_mouth_open: float = 0.0  # Apertura vista en la cara (sin micrófono), [0, 1]
 
 
 @dataclass
@@ -84,10 +85,26 @@ class CalibrationState:
     yaw_offset_deg: float = 0.0
     hip_offset_x: float = 0.5
     head_offset_deg: np.ndarray | None = None
+    # Gestos de la cara en reposo (tecla C): se restan para que la cara seria sea la neutra.
+    face_neutral: dict[str, float] | None = None
 
     def __post_init__(self) -> None:
         if self.head_offset_deg is None:
             self.head_offset_deg = np.zeros((3,), dtype=np.float32)
+
+
+@dataclass
+class MouthShape:
+    """Gestos de la boca además de abrirla y sonreír (todo a 0 = boca en reposo).
+
+    "Izquierda" es la del personaje (x > 0 en el modelo), como en los ojos.
+    """
+
+    smile_tilt: float = 0.0  # [-1, 1]: + la comisura izquierda sonríe más que la derecha
+    pucker: float = 0.0  # [0, 1] morritos, «O», «U»: boca estrecha y redonda
+    stretch: float = 0.0  # [0, 1] boca estirada hacia los lados («E», «I»)
+    frown: float = 0.0  # [0, 1] comisuras hacia abajo (tristeza, enfado)
+    side: float = 0.0  # [-1, 1]: + la boca se va hacia la izquierda
 
 
 @dataclass
@@ -104,6 +121,7 @@ class AvatarPose:
     left_hand_openness: float
     right_hand_openness: float
     lower_body_blend: float
+    mouth_shape: MouthShape = field(default_factory=MouthShape)
 
 
 @dataclass
