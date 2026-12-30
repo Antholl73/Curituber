@@ -10,8 +10,8 @@ sin `--no-group cpu`) en una instalación con GPU: uv vuelve a poner el grupo `c
 no quita el de GPU. Como tener `onnxruntime-gpu` instalado ya dice que se eligió la gráfica, el
 menú lo repara solo al arrancar (`probe_in_background`), sin preguntar y sin descargar nada.
 
-Nada de esto pide reiniciar: la importación y el video cargan ONNX Runtime en subprocesos nuevos,
-y lo poco que corre en el proceso del menú (proponer puntos) usa siempre la CPU.
+Nada de esto pide reiniciar: la importación, los puntos propuestos, el selector de personajes y
+el video cargan ONNX Runtime en subprocesos nuevos; el proceso del menú nunca lo carga.
 """
 
 from __future__ import annotations
@@ -28,8 +28,16 @@ import subprocess
 import sys
 import threading
 
+# El subproceso mira también si están CUDA y cuDNN del sistema, y lo cuenta en su propia línea
+# (`@@libs`) para que llegue aunque luego falle ONNX Runtime. Cargarlas para comprobarlo dentro
+# del menú dejaba ~170 MB de RAM ocupados hasta cerrarlo (libcublasLt no se puede descargar), y
+# esa RAM pasaba también al modo en vivo, que corre en el mismo proceso. Se miran antes de importar
+# ONNX Runtime para no confundirlas con las de PyPI que él precarga (`preload_dlls`).
 _PROBE_CODE = (
-    "import json, onnxruntime as ort\n"
+    "import json\n"
+    "from curituber.app.gpu_setup import _system_cuda_libs\n"
+    "print('@@libs ' + json.dumps(_system_cuda_libs()), flush=True)\n"
+    "import onnxruntime as ort\n"
     "from curituber.avatar.onnx_runner import _select_providers\n"
     "print('@@gpu ' + json.dumps({'available': ort.get_available_providers(),"
     " 'selected': _select_providers(True), 'version': ort.__version__}))\n"
@@ -216,6 +224,7 @@ def _can_load(*names: str) -> bool:
 
 
 def _system_cuda_libs() -> bool:
+    """CUDA (cuBLAS) y cuDNN 9 del sistema. Las carga para mirarlas: llamar solo en `_PROBE_CODE`."""
     if sys.platform == "win32":
         return _can_load("cublasLt64_13.dll") and _can_load("cudnn64_9.dll")
     if sys.platform.startswith("linux"):
@@ -255,7 +264,22 @@ def detect_nvidia_gpu() -> tuple[str | None, int | None]:
     return name, vram
 
 
-def _probe_onnxruntime() -> tuple[tuple[str, ...], tuple[str, ...], str, str]:
+def _parse_cuda_libs(output: str | bytes | None) -> bool:
+    """Lo que contó el subproceso en su línea `@@libs` (False si no llegó a contarlo)."""
+    if isinstance(output, bytes):  # `TimeoutExpired` trae bytes aunque se pidiera texto
+        output = output.decode("utf-8", "replace")
+    for line in (output or "").splitlines():
+        if line.startswith("@@libs "):
+            with contextlib.suppress(json.JSONDecodeError):
+                return bool(json.loads(line[len("@@libs ") :]))
+    return False
+
+
+def _probe_onnxruntime() -> tuple[tuple[str, ...], tuple[str, ...], str, str, bool]:
+    """Proveedores, versión y error de ONNX Runtime, y si hay CUDA y cuDNN del sistema.
+
+    Todo sale de un subproceso corto: el menú no carga ni ONNX Runtime ni las librerías CUDA.
+    """
     try:
         res = subprocess.run(
             [sys.executable, "-c", _PROBE_CODE],
@@ -266,8 +290,11 @@ def _probe_onnxruntime() -> tuple[tuple[str, ...], tuple[str, ...], str, str]:
             stdin=subprocess.DEVNULL,
             creationflags=_creationflags(),
         )
+    except subprocess.TimeoutExpired as exc:  # Lo que ya contó (las librerías) sigue valiendo
+        return (), ("CPUExecutionProvider",), "", str(exc), _parse_cuda_libs(exc.stdout)
     except (OSError, subprocess.SubprocessError) as exc:
-        return (), ("CPUExecutionProvider",), "", str(exc)
+        return (), ("CPUExecutionProvider",), "", str(exc), False
+    cuda_libs = _parse_cuda_libs(res.stdout)
     for line in (res.stdout or "").splitlines():
         if line.startswith("@@gpu "):
             try:
@@ -279,9 +306,11 @@ def _probe_onnxruntime() -> tuple[tuple[str, ...], tuple[str, ...], str, str]:
                 tuple(data.get("selected", ("CPUExecutionProvider",))),
                 str(data.get("version", "")),
                 "",
+                cuda_libs,
             )
     err = (res.stderr or res.stdout or "").strip().splitlines()
-    return (), ("CPUExecutionProvider",), "", (err[-1] if err else f"código {res.returncode}")
+    error = err[-1] if err else f"código {res.returncode}"
+    return (), ("CPUExecutionProvider",), "", error, cuda_libs
 
 
 def gpu_status(*, refresh: bool = False) -> GpuStatus:
@@ -349,7 +378,7 @@ def _probe_and_repair(auto_repair: bool) -> None:
 def _probe_status() -> GpuStatus:
     global _cached_status
     name, vram = detect_nvidia_gpu()
-    available, selected, version, err = _probe_onnxruntime()
+    available, selected, version, err, cuda_libs = _probe_onnxruntime()
     _cached_status = GpuStatus(
         gpu_name=name,
         vram_mb=vram,
@@ -358,7 +387,7 @@ def _probe_status() -> GpuStatus:
         ort_version=version,
         ort_cpu_installed=_dist_installed("onnxruntime"),
         ort_gpu_installed=_dist_installed("onnxruntime-gpu"),
-        system_cuda_libs=_system_cuda_libs(),
+        system_cuda_libs=cuda_libs,
         probe_error=err,
         cuda_pip_installed=_dist_installed(_CUDA_PIP_MARKER),
     )

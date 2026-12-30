@@ -245,7 +245,7 @@ class VideoScreens(GpuScreens):
         self._ensure_video_models(list(SAM21_MODEL_KEYS))
         _, avatars = self._avatar_options()
 
-        from curituber.app.video_picker import pick_video_targets
+        from curituber.app.picker_process import pick_video_targets
 
         self._ui.emit_lines(["  Abriendo selector de personajes (Enter confirmar · Esc cancelar)..."])
         with self._ui.busy():

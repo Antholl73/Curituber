@@ -137,3 +137,51 @@ def test_gpu_screen_shows_state_and_single_fix(monkeypatch: pytest.MonkeyPatch) 
     assert "[2] Reparar la gráfica" in text and "Activar" not in text
     assert "No hace falta reiniciar" in text and "Reinicia" not in text
     assert "No se cambió nada." in text
+
+
+def _fake_probe_run(monkeypatch: pytest.MonkeyPatch, result: object) -> None:
+    """El subproceso de comprobación devuelve `result` (o lo lanza si es una excepción)."""
+
+    def fake_run(*_a: object, **_k: object) -> object:
+        if isinstance(result, BaseException):
+            raise result
+        return result
+
+    monkeypatch.setattr(gpu_setup.subprocess, "run", fake_run)
+    monkeypatch.setattr(gpu_setup, "detect_nvidia_gpu", lambda: ("RTX", 4096))
+    monkeypatch.setattr(gpu_setup, "_cached_status", None)  # `_probe_status` lo rellena
+    # Si el menú cargara CUDA para mirarlo, se quedaría con ~170 MB de RAM: no debe pasar.
+    monkeypatch.setattr(
+        gpu_setup, "_can_load", lambda *_n: pytest.fail("el menú no debe cargar CUDA")
+    )
+
+
+def test_probe_reads_cuda_libs_from_the_subprocess(monkeypatch: pytest.MonkeyPatch) -> None:
+    out = (
+        "@@libs true\n"
+        '@@gpu {"available": ["CUDAExecutionProvider", "CPUExecutionProvider"],'
+        ' "selected": ["CUDAExecutionProvider", "CPUExecutionProvider"], "version": "1.32.0"}\n'
+    )
+    _fake_probe_run(monkeypatch, gpu_setup.subprocess.CompletedProcess([], 0, out, ""))
+    status = gpu_setup._probe_status()
+    assert status.system_cuda_libs is True
+    assert status.selected_providers == _CUDA
+    assert status.probe_error == ""
+
+
+def test_probe_keeps_cuda_libs_when_onnxruntime_fails(monkeypatch: pytest.MonkeyPatch) -> None:
+    # ONNX Runtime no importa, pero las librerías ya se contaron: el extra recomendado no cambia.
+    res = gpu_setup.subprocess.CompletedProcess([], 1, "@@libs true\n", "ImportError: roto\n")
+    _fake_probe_run(monkeypatch, res)
+    status = gpu_setup._probe_status()
+    assert status.system_cuda_libs is True
+    assert status.probe_error == "ImportError: roto"
+    assert status.recommended_extra == "gpu"
+
+
+def test_probe_timeout_still_uses_what_was_reported(monkeypatch: pytest.MonkeyPatch) -> None:
+    timeout = gpu_setup.subprocess.TimeoutExpired(["python"], 60, output=b"@@libs true\n")
+    _fake_probe_run(monkeypatch, timeout)
+    assert gpu_setup._probe_status().system_cuda_libs is True
+    _fake_probe_run(monkeypatch, OSError("sin python"))
+    assert gpu_setup._probe_status().system_cuda_libs is False
