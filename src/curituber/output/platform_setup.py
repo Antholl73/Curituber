@@ -13,6 +13,7 @@ from curituber.output.v4l2 import (
     V4L2_MODPROBE_CMD,
     V4L2_PERSIST_SNIPPET,
     detect_v4l2loopback,
+    kernel_modules_missing,
 )
 
 HYPRLAND_OBS_SNIPPET = """# Añadir a ~/.config/hypr/hyprland.conf para capturar Curituber en OBS
@@ -211,6 +212,17 @@ def build_streaming_guide(
             "En Discord, Meet o OBS elige la cámara 'Curituber' (fondo verde para chroma).",
         )
         ready: bool | None = True
+    elif info.os_key == "linux" and kernel_modules_missing():
+        status_lines = (
+            "! v4l2loopback no está cargado y `modprobe` fallará hasta reiniciar:",
+            (
+                f"  el kernel se actualizó y el que está en uso ({os.uname().release})"
+                " ya no tiene sus módulos."
+            ),
+            "1) Reinicia el equipo.",
+            f"2) Activa: {V4L2_MODPROBE_CMD}",
+        )
+        ready = False
     else:
         status_lines = (
             "! v4l2loopback no está cargado en esta sesión.",

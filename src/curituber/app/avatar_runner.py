@@ -5,7 +5,6 @@ from __future__ import annotations
 import contextlib
 import os
 from pathlib import Path
-import sys
 import time
 
 import glfw
@@ -31,7 +30,9 @@ from curituber.output.virtual_cam import (
     VirtualCamConfig,
     VirtualCamSink,
 )
+from curituber.render.avatar_layer import AvatarLayer, fit_viewport
 from curituber.render.avatar_scene import SkinnedAvatarRenderer
+from curituber.render.gl_device import create_headless_context
 from curituber.render.overlay import draw_tracking_overlay
 from curituber.render.video_quad import TexturedQuadRenderer
 from curituber.render.window import GlfwWindow
@@ -121,15 +122,6 @@ def _apply_avatar_swap(
         f"({verts} verts, {elapsed_ms:.0f} ms, RSS={rss_mb:.1f} MB)"
     )
     return next_renderer
-
-
-def _create_headless_context() -> moderngl.Context:
-    """Crea un contexto OpenGL sin ventana compatible con Linux (EGL), Windows y macOS."""
-    if sys.platform.startswith("linux"):
-        # EGL funciona sin servidor gráfico; si el driver no lo ofrece, se usa el backend normal.
-        with contextlib.suppress(Exception):
-            return moderngl.create_standalone_context(backend="egl")
-    return moderngl.create_standalone_context()
 
 
 def _print_profile_report(stats: RunStats, *, vcam_device: str | None) -> None:
@@ -237,6 +229,7 @@ def run_avatar_loop(
     pip_quad: TexturedQuadRenderer | None = None
     vcam_sink: VirtualCamSink | None = None
     vcam_reader: OffscreenFrameReader | None = None
+    avatar_layer: AvatarLayer | None = None
     vcam_active_dev: str | None = None
     overlay_buf: np.ndarray | None = None
 
@@ -245,14 +238,18 @@ def run_avatar_loop(
         mic.start()
 
     try:
-        with (
-            WebcamCapture(cam_cfg) as cam,
-            BodyFaceTracker(
-                pose_variant=pose_variant,
-                enable_face=enable_face,
-                hands_mode=hands_mode,
-            ) as tracker,
-        ):
+        # Todo lo que se abre se apunta en `stack` y se cierra al salir, también si algo falla al
+        # arrancar: antes, si la cámara virtual no abría, la ventana 3D quedaba abierta y el
+        # siguiente intento fallaba con «glXGetCurrentContext: cannot detect OpenGL context».
+        with contextlib.ExitStack() as stack:
+            cam = stack.enter_context(WebcamCapture(cam_cfg))
+            tracker = stack.enter_context(
+                BodyFaceTracker(
+                    pose_variant=pose_variant,
+                    enable_face=enable_face,
+                    hands_mode=hands_mode,
+                )
+            )
             render_ctx: moderngl.Context | None = None
             if not headless:
                 window = GlfwWindow(
@@ -264,10 +261,14 @@ def run_avatar_loop(
                     app_id="curituber",
                     decorated=not borderless,
                 )
+                stack.callback(window.close)
                 render_ctx = window.ctx
                 pip_quad = TexturedQuadRenderer(render_ctx, cam.actual_width, cam.actual_height)
+                stack.callback(pip_quad.release)
             elif virtual_cam:
-                egl_ctx = _create_headless_context()
+                # Sin ventana: en la gráfica integrada, para no despertar la NVIDIA por un avatar.
+                egl_ctx = create_headless_context()
+                stack.callback(egl_ctx.release)
                 render_ctx = egl_ctx
 
             avatar_renderer, _ = swap_avatar_renderer(
@@ -276,6 +277,13 @@ def run_avatar_loop(
                 retargeter,
                 None,
             )
+
+            def _release_active_renderer() -> None:
+                """El renderer cambia con cada cambio de avatar: se libera el activo al salir."""
+                if avatar_renderer is not None:
+                    avatar_renderer.release()
+
+            stack.callback(_release_active_renderer)
             consume_live_switch()
 
             if virtual_cam:
@@ -291,7 +299,13 @@ def run_avatar_loop(
                     )
                 )
                 vcam_active_dev = vcam_sink.open()
+                stack.callback(vcam_sink.close)
                 vcam_reader = OffscreenFrameReader(render_ctx, vcam_width, vcam_height)
+                stack.callback(vcam_reader.release)
+                # El avatar se dibuja una sola vez por frame en esta capa y se copia a la cámara
+                # virtual y a la ventana (antes se dibujaba dos veces).
+                avatar_layer = AvatarLayer(render_ctx, vcam_reader.width, vcam_reader.height)
+                stack.callback(avatar_layer.release)
                 print(
                     f"[VCam] Activa en {vcam_active_dev} "
                     f"({vcam_width}x{vcam_height}@{fps}fps, fondo={cur_vcam_bg})"
@@ -393,14 +407,44 @@ def run_avatar_loop(
                     rss_mb = proc.memory_info().rss / (1024.0 * 1024.0)
                     peak_rss_mb = max(peak_rss_mb, rss_mb)
 
+                    if (
+                        vcam_sink is not None
+                        and vcam_reader is not None
+                        and avatar_layer is not None
+                        and avatar_renderer is not None
+                    ):
+                        tv0 = time.perf_counter()
+                        avatar_layer.begin()
+                        avatar_renderer.render(
+                            pose,
+                            aspect=avatar_layer.aspect,
+                            camera_mode=cur_cam_mode,
+                        )
+                        vcam_reader.begin(VCAM_BG_COLORS[cur_vcam_bg])
+                        avatar_layer.composite(
+                            (0, 0, vcam_reader.width, vcam_reader.height),
+                            VCAM_BG_COLORS[cur_vcam_bg],
+                            flip=True,  # Filas de arriba abajo: se leen sin voltear en NumPy
+                        )
+                        vcam_sink.send_rgb(vcam_reader.read_rgb_top_down())
+                        vcam_total_s += time.perf_counter() - tv0
+
                     if window is not None and avatar_renderer is not None:
                         tr0 = time.perf_counter()
                         fb_w, fb_h = window.begin_frame(_BG_COLORS[cur_bg])
-                        avatar_renderer.render(
-                            pose,
-                            aspect=fb_w / max(1, fb_h),
-                            camera_mode=cur_cam_mode,
-                        )
+                        if avatar_layer is not None:
+                            # Con cámara virtual: la ventana muestra la capa ya dibujada, tal cual
+                            # la recibe OBS (con bandas si la ventana tiene otra proporción).
+                            avatar_layer.composite(
+                                fit_viewport(fb_w, fb_h, avatar_layer.width, avatar_layer.height),
+                                _BG_COLORS[cur_bg],
+                            )
+                        else:
+                            avatar_renderer.render(
+                                pose,
+                                aspect=fb_w / max(1, fb_h),
+                                camera_mode=cur_cam_mode,
+                            )
                         if pip_enabled and pip_quad is not None:
                             if overlay_buf is None or overlay_buf.shape != rgb.shape:
                                 overlay_buf = np.empty_like(rgb)
@@ -420,21 +464,6 @@ def run_avatar_loop(
                         window.end_frame()
                         render_total_s += time.perf_counter() - tr0
 
-                    if (
-                        vcam_sink is not None
-                        and vcam_reader is not None
-                        and avatar_renderer is not None
-                    ):
-                        tv0 = time.perf_counter()
-                        vcam_reader.begin(VCAM_BG_COLORS[cur_vcam_bg])
-                        avatar_renderer.render(
-                            pose,
-                            aspect=vcam_reader.width / max(1, vcam_reader.height),
-                            camera_mode=cur_cam_mode,
-                        )
-                        vcam_sink.send_rgb(vcam_reader.read_rgb())
-                        vcam_total_s += time.perf_counter() - tv0
-
                     if t1 - t_last_log >= 1.0:
                         avg_ms = (track_total_s / frames) * 1000.0
                         vcam_tag = f" | VCam={cur_vcam_bg}" if vcam_sink is not None else ""
@@ -446,19 +475,6 @@ def run_avatar_loop(
                         t_last_log = t1
             except KeyboardInterrupt:  # Ctrl+C en la terminal termina como cerrar la ventana
                 pass
-            finally:
-                if vcam_reader is not None:
-                    vcam_reader.release()
-                if vcam_sink is not None:
-                    vcam_sink.close()
-                if pip_quad is not None:
-                    pip_quad.release()
-                if avatar_renderer is not None:
-                    avatar_renderer.release()
-                if window is not None:
-                    window.close()
-                if egl_ctx is not None:
-                    egl_ctx.release()
     finally:
         if mic is not None:
             mic.stop()

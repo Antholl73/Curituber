@@ -9,6 +9,22 @@ import glfw
 import moderngl
 
 
+class _GlfwGlLoader:
+    """Da a ModernGL las funciones OpenGL de la ventana a través de GLFW.
+
+    `moderngl.create_context()` adivina el sistema de ventanas, y en cuanto otro contexto de
+    ModernGL sigue vivo en el proceso usa GLX (X11) aunque la ventana sea EGL (Wayland): entonces
+    falla con «glXGetCurrentContext: cannot detect OpenGL context». GLFW sabe qué contexto creó,
+    así que sirve igual en Wayland, X11, Windows y macOS.
+    """
+
+    def load_opengl_function(self, name: str) -> int:
+        return glfw.get_proc_address(name) or 0
+
+    def release(self) -> None:
+        """Nada que liberar: las funciones pertenecen a la ventana de GLFW."""
+
+
 class GlfwWindow:
     """Administra una ventana GLFW multiplataforma y su contexto ModernGL."""
 
@@ -51,12 +67,20 @@ class GlfwWindow:
 
         glfw.make_context_current(window)
         glfw.swap_interval(1 if vsync else 0)
+        try:
+            moderngl.init_context(_GlfwGlLoader())
+            ctx = moderngl.get_context()
+        except Exception:
+            # Sin contexto no hay ventana: se cierra para no dejarla colgada en pantalla.
+            glfw.destroy_window(window)
+            glfw.terminate()
+            raise
 
         self._window = window
         self._prev_keys: dict[int, bool] = {}
         self._scroll_y: float = 0.0
         glfw.set_scroll_callback(window, self._on_scroll)
-        self.ctx: moderngl.Context = moderngl.create_context()
+        self.ctx: moderngl.Context = ctx
 
     def _on_scroll(self, _window: object, _xoff: float, yoff: float) -> None:
         self._scroll_y += float(yoff)

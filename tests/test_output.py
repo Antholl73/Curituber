@@ -115,6 +115,7 @@ def test_virtual_cam_sink_sends_frames_and_reports_missing_device(
         "detect_v4l2loopback",
         lambda: V4L2LoopbackStatus(module_loaded=False, devices=(), recommended_device=None),
     )
+    monkeypatch.setattr(vcam_mod, "kernel_modules_missing", lambda: False)
     with pytest.raises(RuntimeError, match="modprobe v4l2loopback"):
         VirtualCamSink(VirtualCamConfig(device=None)).open()
 
@@ -217,6 +218,8 @@ def test_platform_detection_and_cross_platform_virtual_cam(
         "detect_v4l2loopback",
         lambda: V4L2LoopbackStatus(module_loaded=False, devices=(), recommended_device=None),
     )
+    # Sin depender de si el equipo que corre la prueba tiene un kernel recién actualizado
+    monkeypatch.setattr(ps_mod, "kernel_modules_missing", lambda: False)
 
     # Ubuntu / Debian en Wayland GNOME
     os_rel = tmp_path / "os-release"

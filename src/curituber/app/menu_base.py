@@ -14,12 +14,22 @@ Las pantallas se reparten en mezclas (`menu_avatars.py`, `menu_import.py`, `menu
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 import threading
 from typing import Any, TypeVar
 
+from curituber.app.menu_prefs import (
+    FLAG,
+    Pref,
+    apply_prefs,
+    choice_pref,
+    dump_prefs,
+    prefs_path,
+    read_prefs,
+    write_prefs,
+)
 from curituber.app.pasted_path import normalize_pasted_path
 from curituber.app.tui import MenuItem, TerminalUI, menu_section
 from curituber.assets.mannequin import ensure_default_mannequin
@@ -56,7 +66,7 @@ T = TypeVar("T")
 
 @dataclass
 class MenuSettings:
-    """Preferencias de sesión del menú (viven solo en memoria, sin archivos extra)."""
+    """Preferencias del menú; se guardan entre sesiones según `LIVE_PREFS` (ver `menu_prefs`)."""
 
     active_glb: Path | None = None
     device: int | str = "auto"
@@ -73,6 +83,47 @@ class MenuSettings:
     vcam_bg: str = "green"
     borderless: bool = False
     headless_vcam: bool = False
+
+
+def _load_glb(raw: Any) -> Path:
+    if not isinstance(raw, str) or not raw:
+        raise TypeError("se esperaba una ruta")
+    path = Path(raw)
+    if not path.is_file():
+        raise ValueError("el avatar ya no existe")
+    return path
+
+
+def _dump_glb(path: Path | None) -> str | None:
+    return None if path is None else str(path.absolute())
+
+
+def _load_device(raw: Any) -> int | str:
+    if isinstance(raw, int) and not isinstance(raw, bool) and raw >= 0:
+        return raw
+    if isinstance(raw, str) and raw.strip():
+        return raw.strip()
+    raise ValueError(f"cámara no válida: {raw!r}")
+
+
+# Ajustes de `MenuSettings` que se recuerdan al volver a abrir Curituber (sección «live»).
+LIVE_PREFS: dict[str, Pref] = {
+    "active_glb": Pref(load=_load_glb, dump=_dump_glb),
+    "device": Pref(load=_load_device),
+    "pose_model": choice_pref(POSE_CHOICES),
+    "hands_mode": choice_pref(HANDS_CHOICES),
+    "enable_face": FLAG,
+    "enable_mic": FLAG,
+    "bg_mode": choice_pref(BG_CHOICES),
+    "framing": choice_pref(FRAMING_CHOICES),
+    "show_cam": FLAG,
+    "mirror": FLAG,
+    "prefer_gpu": FLAG,
+    "virtual_cam": FLAG,
+    "vcam_bg": choice_pref(VCAM_BG_CHOICES),
+    "borderless": FLAG,
+    "headless_vcam": FLAG,
+}
 
 
 def clean_user_path(raw: str) -> Path | None:
@@ -150,6 +201,42 @@ class MenuBase:
         self._platform = platform_info or detect_platform()
         self._ui = TerminalUI(input_fn=input_fn, output_fn=output_fn, key_fn=key_fn)
         self._status: tuple[str, str] | None = None
+        self._prefs_path = prefs_path()
+        self._prefs_saved = read_prefs(self._prefs_path)
+        apply_prefs(self.settings, self._prefs_saved.get("live", {}), LIVE_PREFS)
+        self._prefs_written = self._collect_prefs()
+        self._prefs_warned = False
+
+    # --- Ajustes guardados ------------------------------------------------------------------
+
+    def _pref_sections(self) -> dict[str, tuple[object, Mapping[str, Pref]]]:
+        """Secciones del archivo de ajustes y de dónde salen (las pantallas añaden las suyas)."""
+        return {"live": (self.settings, LIVE_PREFS)}
+
+    def _collect_prefs(self) -> dict[str, dict[str, Any]]:
+        # Una sección que esta sesión aún no abrió (p. ej. «video») se conserva tal cual.
+        sections = dict(self._prefs_saved)
+        for name, (target, rules) in self._pref_sections().items():
+            sections[name] = dump_prefs(target, rules)
+        return sections
+
+    def _save_prefs(self) -> None:
+        """Guarda los ajustes si cambiaron desde la última vez.
+
+        Se llama antes de dibujar cada pantalla y de abrir el modo en vivo: un cambio queda
+        guardado aunque luego se cierre la terminal o algo se cuelgue.
+        """
+        current = self._collect_prefs()
+        if current == self._prefs_written:
+            return
+        try:
+            write_prefs(self._prefs_path, current)
+        except OSError as exc:
+            if not self._prefs_warned:  # Avisa una vez; los ajustes siguen valiendo en esta sesión
+                self._prefs_warned = True
+                self._set_status("warn", f"No se pudieron guardar los ajustes: {exc}")
+            return
+        self._prefs_written = current
 
     # --- Piezas comunes de las pantallas ----------------------------------------------------
 
@@ -186,6 +273,7 @@ class MenuBase:
 
         `settings=True` deja cambiar los valores con ←/→ (la acción es `LEFT` o `RIGHT`).
         """
+        self._save_prefs()  # Lo cambiado en la pantalla anterior ya queda guardado
         return self._ui.select(
             "",
             items,
@@ -342,6 +430,7 @@ class MenuBase:
         """Inicia el modo en vivo con `glb` (o el maniquí) y resume FPS y RAM."""
         from curituber.app.avatar_runner import run_avatar_loop
 
+        self._save_prefs()  # Por si el modo en vivo se cuelga: lo elegido no se pierde
         s = self.settings
         target = glb if glb is not None else ensure_default_mannequin(self.cache_dir)
         headless = s.virtual_cam and s.headless_vcam
