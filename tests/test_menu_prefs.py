@@ -155,7 +155,8 @@ def test_unwritable_config_dir_warns_once_and_keeps_working(
 
 def test_config_dir_per_platform(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("CURITUBER_CONFIG_DIR")
-    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("HOME", str(tmp_path))  # Carpeta personal en Linux y macOS
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))  # ...y en Windows
 
     monkeypatch.setattr(menu_prefs.sys, "platform", "linux")
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
