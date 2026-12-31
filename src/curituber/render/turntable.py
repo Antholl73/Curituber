@@ -8,22 +8,17 @@ hueco que ocupa el avatar en toda la vuelta.
 
 from __future__ import annotations
 
-import contextlib
 import math
 from pathlib import Path
-import sys
-from typing import TYPE_CHECKING
 
 import numpy as np
 
 from curituber.core.math3d import look_at_mat4, quat_from_axis_angle, quat_identity
 from curituber.core.types import AvatarPose
 from curituber.render.face_shader import MAX_JOINTS
+from curituber.render.gl_device import create_headless_context
 from curituber.render.glb_loader import SkinnedAvatarAsset, load_glb_avatar
 from curituber.retarget.skeleton import CANONICAL_BONES
-
-if TYPE_CHECKING:
-    import moderngl
 
 A_POSE_DROP_DEG = 45.0  # Cuánto bajan los brazos desde la pose T
 _MARGIN = 0.04  # Aire alrededor del avatar (fracción de su alto)
@@ -118,17 +113,6 @@ def crop_to_content(frames: list[np.ndarray]) -> list[np.ndarray]:
     return [np.ascontiguousarray(f[y0:y1, x0:x1]) for f in frames]
 
 
-def _headless_context() -> moderngl.Context:
-    """Contexto OpenGL sin ventana: EGL en Linux (sin servidor gráfico) o el de serie."""
-    import moderngl
-
-    if sys.platform.startswith("linux"):
-        # EGL funciona sin servidor gráfico; si el driver no lo ofrece, se usa el backend normal.
-        with contextlib.suppress(Exception):
-            return moderngl.create_standalone_context(backend="egl")
-    return moderngl.create_standalone_context()
-
-
 def render_turntable(
     glb_path: Path, *, frames: int = 36, height: int = 360, supersample: int = 2
 ) -> list[np.ndarray]:
@@ -141,7 +125,7 @@ def render_turntable(
     pose = a_pose()
     view, proj, center, size = fit_camera(posed_positions(asset, pose), height * supersample)
     w, h = int(size[0]), int(size[1])
-    ctx = _headless_context()
+    ctx = create_headless_context()  # En la gráfica integrada: no despierta la NVIDIA
     try:
         renderer = SkinnedAvatarRenderer(ctx, asset)
         fbo = ctx.framebuffer(

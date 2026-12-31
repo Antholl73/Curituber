@@ -24,7 +24,7 @@ from curituber.core.topology import (
 )
 from curituber.core.types import PostureMode, TrackingFrame
 from curituber.tracking.arm_fusion import ArmFusion
-from curituber.tracking.face import FaceOutput, FaceTracker
+from curituber.tracking.face import FaceOutput, FaceTracker, RawFaceInference
 from curituber.tracking.hands import HandsOutput, HandTracker
 from curituber.tracking.mouth import openness_from_lips
 from curituber.tracking.occlusion import OcclusionDetector, OcclusionState
@@ -36,6 +36,13 @@ class BodyFaceTracker:
     """Pipeline ligero de seguimiento 3D de cuerpo completo, manos y cara."""
 
     POSE_HOLD_WINDOW_S = 0.22
+    # Sin nadie delante de la cámara durante `ABSENT_TO_THROTTLE_S`, los modelos vuelven a buscar
+    # solo 1 de cada `SEARCH_EVERY` frames (≤ 66 ms de espera a 30 FPS). En los frames saltados se
+    # reutilizan sus últimas lecturas vacías: el resto del pipeline (filtros, boca por micrófono,
+    # respiración del avatar) ve lo mismo que si hubieran corrido sin encontrar nada. Con alguien
+    # delante corren en cada frame, como siempre: saltar frames con una mano a medio ver la pierde.
+    SEARCH_EVERY = 3
+    ABSENT_TO_THROTTLE_S = 2.0
 
     def __init__(
         self,
@@ -101,6 +108,14 @@ class BodyFaceTracker:
         self._last_pose_valid_ts = -1e9
         self._last_ts_ms = -1
 
+        # Estado de la búsqueda espaciada sin nadie delante (ver `SEARCH_EVERY`).
+        self._frame_index = 0
+        self._absent_since: float | None = None
+        self._last_search = 0
+        self._empty_pose_res: mp_vision.PoseLandmarkerResult | None = None
+        self._empty_face_raw: RawFaceInference | None = None
+        self._empty_hand_res: mp_vision.HandLandmarkerResult | None = None
+
         empty_hw = np.zeros((HAND_LANDMARK_COUNT, 3), dtype=np.float32)
         empty_hi = np.zeros((HAND_LANDMARK_COUNT, 2), dtype=np.float32)
         self._empty_hands = HandsOutput(
@@ -114,6 +129,41 @@ class BodyFaceTracker:
             np.zeros((3,), dtype=np.float32),
             (0.0, 0.0),
         )
+
+    def _search_due(self, ts_s: float) -> bool:
+        """Los modelos corren en cada frame salvo si lleva un rato sin haber nadie delante."""
+        if (
+            self._absent_since is None
+            or ts_s - self._absent_since < self.ABSENT_TO_THROTTLE_S
+            or self._empty_pose_res is None
+            or (self._face_tracker is not None and self._empty_face_raw is None)
+            or (self._hand_tracker is not None and self._empty_hand_res is None)
+        ):
+            return True
+        return self._frame_index - self._last_search >= self.SEARCH_EVERY
+
+    def _note_search(
+        self,
+        pose_res: mp_vision.PoseLandmarkerResult,
+        raw_face: RawFaceInference | None,
+        hand_res: mp_vision.HandLandmarkerResult | None,
+        ts_s: float,
+    ) -> None:
+        """Apunta lecturas reales: guarda las vacías y cuánto lleva sin cuerpo, cara ni manos."""
+        self._last_search = self._frame_index
+        pose_seen = bool(pose_res.pose_landmarks)
+        face_seen = raw_face is not None and raw_face.detected
+        hands_seen = hand_res is not None and bool(hand_res.hand_landmarks)
+        if not pose_seen:
+            self._empty_pose_res = pose_res
+        if raw_face is not None and not face_seen:
+            self._empty_face_raw = raw_face
+        if hand_res is not None and not hands_seen:
+            self._empty_hand_res = hand_res
+        if pose_seen or face_seen or hands_seen:
+            self._absent_since = None
+        elif self._absent_since is None:
+            self._absent_since = ts_s
 
     def _should_track_hands(
         self,
@@ -187,7 +237,9 @@ class BodyFaceTracker:
         self._last_ts_ms = ts_ms
 
         mp_image = mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb_frame)
-        run_hands = self._hand_tracker is not None and self._track_hands_next
+        self._frame_index += 1
+        search_due = self._search_due(ts_s)
+        run_hands = self._hand_tracker is not None and self._track_hands_next and search_due
 
         hand_future = (
             self._pool.submit(self._hand_tracker.infer_raw, mp_image, ts_ms)
@@ -196,12 +248,19 @@ class BodyFaceTracker:
         )
         face_future = (
             self._pool.submit(self._face_tracker.infer_raw, mp_image, ts_ms)
-            if self._face_tracker is not None
+            if self._face_tracker is not None and search_due
             else None
         )
-        pose_res = self._pose_detector.detect_for_video(mp_image, ts_ms)
+        if search_due:
+            pose_res = self._pose_detector.detect_for_video(mp_image, ts_ms)
+        else:  # Sin nadie delante: se repite la última lectura vacía (ver `SEARCH_EVERY`)
+            assert self._empty_pose_res is not None
+            pose_res = self._empty_pose_res
         hand_raw = hand_future.result() if hand_future is not None else None
+        hand_run = hand_raw  # Lectura real de manos de este frame (None si no corrió)
         raw_face = face_future.result() if face_future is not None else None
+        if not search_due and self._face_tracker is not None:
+            raw_face = self._empty_face_raw
 
         pose_detected, smooth_world, smooth_image = self._apply_pose_result(pose_res, ts_s)
 
@@ -216,8 +275,11 @@ class BodyFaceTracker:
         image_aspect = float(rgb_frame.shape[1]) / float(max(1, rgb_frame.shape[0]))
         should_hands = self._should_track_hands(pose_detected, posture_state.mode, smooth_image)
         if self._hand_tracker is not None and should_hands:
-            if hand_raw is None:
+            if hand_raw is None and search_due:
                 hand_raw = self._hand_tracker.infer_raw(mp_image, ts_ms)
+                hand_run = hand_raw
+            elif hand_raw is None:  # Sin nadie delante: se repite la última lectura vacía
+                hand_raw = self._empty_hand_res
             hands = self._hand_tracker.stabilize(
                 hand_raw,
                 ts_s,
@@ -231,6 +293,8 @@ class BodyFaceTracker:
         else:
             hands = self._empty_hands
         self._track_hands_next = should_hands
+        if search_due:
+            self._note_search(pose_res, raw_face, hand_run, ts_s)
 
         # Pose deja los brazos descruzados al taparse; las manos detectadas fijan dónde terminan.
         arms = self._arm_fusion.update(

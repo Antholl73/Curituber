@@ -6,6 +6,7 @@ opciones con ←/→ y la generación con barra por fases y Esc para cancelar.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass, replace
 import os
 from pathlib import Path
@@ -22,6 +23,7 @@ from curituber.app.menu_base import (
     yes_no,
 )
 from curituber.app.menu_gpu import GpuScreens
+from curituber.app.menu_prefs import FLAG, Pref, apply_prefs, choice_pref
 from curituber.app.pasted_path import video_path_problem
 from curituber.app.tui import MenuItem, menu_section
 from curituber.assets.mannequin import ensure_default_mannequin
@@ -58,6 +60,22 @@ class VideoMenuSettings:
     force_retrack: bool = False
     output_custom: bool = False  # True si el usuario eligió la ruta de salida a mano
     last_output: Path | None = None  # Último MP4 generado (para «Abrir video»)
+
+
+# Opciones de video que se recuerdan al volver a abrir Curituber (sección «video»). El clip, la
+# salida y «volver a seguir» son de cada video y no se guardan.
+VIDEO_PREFS: dict[str, Pref] = {
+    "mode": choice_pref(_MODE_CHOICES),
+    "inpaint_background": FLAG,
+    "enable_occlusion": FLAG,
+    "detect_scenes": FLAG,
+    "mask_stride": choice_pref(_MASK_STRIDES),
+    "inpaint_stride": choice_pref(_INPAINT_STRIDES),
+    "occlusion_stride": choice_pref(_OCCLUSION_STRIDES),
+    "tint_strength": choice_pref(_TINT_CHOICES),
+    "scale_margin": choice_pref(_MARGIN_CHOICES),
+    "use_mouth_motion": FLAG,
+}
 
 
 def _auto_output_path(video: Path) -> Path:
@@ -107,10 +125,18 @@ def _stride_label(val: int) -> str:
 class VideoScreens(GpuScreens):
     """Pantalla de video: elegir clip, seleccionar personajes, opciones y exportar MP4."""
 
+    def _pref_sections(self) -> dict[str, tuple[object, Mapping[str, Pref]]]:
+        sections = super()._pref_sections()
+        vs = getattr(self, "_video_settings", None)
+        if vs is not None:
+            sections["video"] = (vs, VIDEO_PREFS)
+        return sections
+
     def _vs(self) -> VideoMenuSettings:
         vs = getattr(self, "_video_settings", None)
         if vs is None:
             vs = VideoMenuSettings()
+            apply_prefs(vs, self._prefs_saved.get("video", {}), VIDEO_PREFS)
             self._video_settings = vs
             self._video_meta: Any = None
             self._video_shots: list[Any] | None = None

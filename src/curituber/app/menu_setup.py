@@ -66,7 +66,7 @@ class SetupScreens(GpuScreens):
             ]
             context = [
                 info_line(self._ui, "Avatar activo", self._active_label()),
-                self._ui.dim("Estos ajustes se usan en «Avatar en vivo»."),
+                self._ui.dim("Estos ajustes se usan en «Avatar en vivo» y se guardan solos."),
             ]
             choice, act = self._screen("Cámara y vista", context, options, current=cur, settings=True)
             if choice in (None, "back"):

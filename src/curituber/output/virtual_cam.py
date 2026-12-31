@@ -9,7 +9,12 @@ from typing import TYPE_CHECKING, Protocol, Self
 
 import numpy as np
 
-from curituber.output.v4l2 import V4L2_MODPROBE_CMD, detect_v4l2loopback
+from curituber.output.v4l2 import (
+    V4L2_MODPROBE_CMD,
+    detect_v4l2loopback,
+    kernel_modules_missing,
+    kernel_reboot_hint,
+)
 
 if TYPE_CHECKING:
     import moderngl
@@ -69,6 +74,11 @@ class OffscreenFrameReader:
         np.copyto(self._rgb_out, self._raw_view[::-1])
         return self._rgb_out
 
+    def read_rgb_top_down(self) -> np.ndarray:
+        """Lee un FBO que ya tiene las filas de arriba abajo (sin la copia del volteo)."""
+        self.fbo.read_into(self._rgb_out, components=3, alignment=1)
+        return self._rgb_out
+
     def release(self) -> None:
         """Libera el FBO de la GPU."""
         self.fbo.release()
@@ -99,6 +109,11 @@ class VirtualCamSink:
         if target_dev is None and is_linux:
             status = detect_v4l2loopback()
             if status.recommended_device is None:
+                if kernel_modules_missing():
+                    raise RuntimeError(
+                        "No se encontró ninguna cámara virtual v4l2loopback activa.\n"
+                        + kernel_reboot_hint()
+                    )
                 raise RuntimeError(
                     "No se encontró ninguna cámara virtual v4l2loopback activa.\n"
                     f"Ejecuta primero:\n  {V4L2_MODPROBE_CMD}"

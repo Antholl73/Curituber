@@ -46,6 +46,7 @@ class TerminalMenu(AvatarScreens, VideoScreens, SetupScreens):
         try:
             return self._main_loop(spin)
         finally:
+            self._save_prefs()
             spin.close()
 
     def _main_items(self) -> list[MenuItem]:
@@ -78,6 +79,7 @@ class TerminalMenu(AvatarScreens, VideoScreens, SetupScreens):
         }
         cur_val: str | None = "live"
         while True:
+            self._save_prefs()
             self._pull_gpu_notice()
             main_items = self._main_items()
             status = self._status_box()

@@ -121,6 +121,8 @@ Abre el menú con el acceso directo del Escritorio, `./scripts/menu.sh`, `script
 | **`[6]` OBS y cámara virtual** | Pasos y comandos listos para copiar según tu sistema.                          |
 | **`[7]` Gráfica y modelos IA** | Activar la NVIDIA y descargar modelos.                                         |
 
+Lo que cambies (avatar activo, cámara, encuadre, fondos, seguimiento, cámara virtual y las opciones de video) se guarda solo y sigue igual la próxima vez que abras Curituber. Se guarda en `ajustes.json`, dentro de `~/.config/curituber/` en Linux, `%APPDATA%\Curituber\` en Windows y `~/Library/Application Support/Curituber/` en macOS. Para volver a los valores de fábrica, borra ese archivo.
+
 ### Crear tu avatar (`[4]`)
 
 1. **Elegir imagen:** pega la imagen copiada o escribe su ruta (PNG, JPG o WEBP; **Tab** completa la ruta). Al lado ves una vista previa. Si quieres una hoja de 4 vistas y no la tienes, **`[p]`** te da prompts listos para pedírsela a una IA.
