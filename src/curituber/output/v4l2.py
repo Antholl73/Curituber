@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-import os
 from pathlib import Path
+import platform
 
 DEFAULT_VCAM_LABEL = "Curituber"
 DEFAULT_VCAM_NR = 10
@@ -44,14 +44,14 @@ def kernel_modules_missing(
     Al actualizar el kernel, el gestor de paquetes borra la carpeta de módulos del que sigue en
     marcha; `modprobe` ya no encuentra ninguno (tampoco v4l2loopback) hasta reiniciar.
     """
-    rel = release or os.uname().release
+    rel = release or platform.release()
     roots = [root for root in module_roots if root.is_dir()]
     return bool(roots) and not any((root / rel).is_dir() for root in roots)
 
 
 def kernel_reboot_hint(release: str | None = None) -> str:
     """Explicación para el usuario cuando falta reiniciar tras actualizar el kernel."""
-    rel = release or os.uname().release
+    rel = release or platform.release()
     return (
         f"El kernel se actualizó y el que está en uso ({rel}) ya no tiene sus módulos, así que "
         "`modprobe` no puede cargar v4l2loopback. Reinicia el equipo y vuelve a ejecutar:\n"

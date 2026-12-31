@@ -6,6 +6,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 import os
 from pathlib import Path
+import platform
 import sys
 
 from curituber.output.v4l2 import (
@@ -216,7 +217,7 @@ def build_streaming_guide(
         status_lines = (
             "! v4l2loopback no está cargado y `modprobe` fallará hasta reiniciar:",
             (
-                f"  el kernel se actualizó y el que está en uso ({os.uname().release})"
+                f"  el kernel se actualizó y el que está en uso ({platform.release()})"
                 " ya no tiene sus módulos."
             ),
             "1) Reinicia el equipo.",
